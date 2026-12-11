@@ -7,11 +7,12 @@ import type {
   WorkspacesResult,
 } from '../../src/shared/protocol.ts'
 import type { MeshSession, MeshSessionPairing } from '../../src/shared/mesh-session.ts'
-import type { DirectListener, RelayDaemon } from '../../src/shared/transport.ts'
+import type { DirectListener, MeshTransport, RelayDaemon } from '../../src/shared/transport.ts'
 import { DeviceMeshBroker } from '../../src/host/broker.ts'
 import type {
   BrokerTransportFactories,
   ControllerConnectOptions,
+  ControllerSessionConnector,
   DirectStartOptions,
   PortalOpener,
 } from '../../src/host/broker.ts'
@@ -28,6 +29,15 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<voi
   const deadline = Date.now() + timeoutMs
   while (!predicate()) {
     if (Date.now() > deadline) throw new Error('timed out waiting for a condition')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
+/** Poll an async predicate (audit/state writes are asynchronous). */
+async function waitForAsync(predicate: () => Promise<boolean>, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!await predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for an async condition')
     await new Promise(resolve => setTimeout(resolve, 10))
   }
 }
@@ -147,6 +157,14 @@ async function makeBroker(options: {
   readonly requestTtlMs?: number
   /** Shorten the first-contact approval watcher deadline (H3). */
   readonly pairingApprovalTimeoutMs?: number
+  /** Shorten the session heartbeat/watchdog interval. */
+  readonly sessionPingIntervalMs?: number
+  /** Heartbeat misses before the broker force-closes a wedged session. */
+  readonly heartbeatDeadAfter?: number
+  /** Session heartbeat responder, shared by every fake session. */
+  readonly ping?: () => Promise<number>
+  /** Replace the fake connector (used to wire a real transport into a session). */
+  readonly connector?: ControllerSessionConnector
 } = {}): Promise<BrokerFixture> {
   const temp = await makeTempDir()
   const store = await MeshStore.open({ home: temp.dir })
@@ -207,12 +225,13 @@ async function makeBroker(options: {
     },
     connectRelay: async () => new FakeTransport('relay'),
   }
-  const connector = {
+  const defaultConnector: ControllerSessionConnector = {
     async connect(connectOptions: ControllerConnectOptions): Promise<{ session: MeshSession }> {
       if (options.connectDelay !== undefined) await options.connectDelay(connectOptions)
       const session = new FakeMeshSession({
         ...(options.sessionSas !== undefined ? { sas: options.sessionSas } : {}),
         ...(options.sessionPairing !== undefined ? { pairing: options.sessionPairing } : {}),
+        ...(options.ping !== undefined ? { ping: options.ping } : {}),
       }, (method: string, params: unknown) => {
         if (options.rpc !== undefined) return options.rpc(method, params)
         if (method === 'workspaces.list') return WORKSPACES
@@ -223,6 +242,7 @@ async function makeBroker(options: {
       return { session }
     },
   }
+  const connector = options.connector ?? defaultConnector
   const portal: PortalOpener = {
     async open(portalOptions) {
       const controller = fakePortalController(portalOptions.deviceId)
@@ -240,6 +260,12 @@ async function makeBroker(options: {
     logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
     appVersion: '9.9.9',
     directHost: '127.0.0.1',
+    ...(options.sessionPingIntervalMs !== undefined
+      ? { sessionPingIntervalMs: options.sessionPingIntervalMs }
+      : {}),
+    ...(options.heartbeatDeadAfter !== undefined
+      ? { heartbeatDeadAfter: options.heartbeatDeadAfter }
+      : {}),
     ...(options.pairingApprovalTimeoutMs !== undefined
       ? { pairingApprovalTimeoutMs: options.pairingApprovalTimeoutMs }
       : {}),
@@ -1626,3 +1652,308 @@ describe('broker: reconnect, concurrency and rollback regressions', () => {
 function prune(broker: DeviceMeshBroker): void {
   ;(broker as unknown as { pruneInboundSessions(): void }).pruneInboundSessions()
 }
+
+/** One direct endpoint for a peer record, so reconnects have something to dial. */
+function oneEndpoint(descriptor: DeviceDescriptor) {
+  return daemonRecord(descriptor, [{ k: 'direct', url: 'ws://192.0.2.20:45871/mesh' }])
+}
+
+/** Isolate one runtime's connection state for stall injection in tests. */
+function runtimeState(broker: DeviceMeshBroker, deviceId: string) {
+  const internals = broker as unknown as {
+    daemons: Map<string, {
+      session: unknown
+      status: string
+      reconnectTimer: unknown
+      connecting: unknown
+      reconnectAttempt: number
+      pairingTerminal: boolean
+      manualDisconnect: boolean
+    }>
+  }
+  const runtime = internals.daemons.get(deviceId)
+  assert.ok(runtime !== undefined, 'runtime should exist once the device was connected')
+  return runtime
+}
+
+interface ConnectionDiagnostics {
+  readonly deviceId: string
+  readonly reconnectAttempt: number
+  readonly heartbeatFailures: number
+  readonly lastClose: { readonly code: number | null; readonly local: boolean; readonly at: string | null } | null
+}
+
+/** Public diagnostics for one controller connection (preferred over private state). */
+function connectionDiagnostics(broker: DeviceMeshBroker, deviceId: string): ConnectionDiagnostics {
+  const diagnostics = broker.diagnostics() as { connections: ConnectionDiagnostics[] }
+  const entry = diagnostics.connections.find(item => item.deviceId === deviceId)
+  assert.ok(entry !== undefined, 'diagnostics should list the connection')
+  return entry
+}
+
+describe('broker: connection supervision and liveness watchdogs', () => {
+  it('reconnects after a session closes without user action (baseline)', async () => {
+    // The pre-existing close hook schedules this reconnect; the supervisor's own
+    // path is covered by the "stranded" test below.
+    const fixture = await makeBroker({ sessionPingIntervalMs: 20 })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote' })
+      await fixture.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      const connected = await fixture.broker.connectDevice(daemonSide.deviceId)
+      assert.equal(connected.status, 'online')
+      fixture.connected[0]?.close()
+      await waitFor(() => fixture.connected.length >= 2, 5_000)
+      await waitFor(() => fixture.broker.state().devices
+        .find(device => device.deviceId === daemonSide.deviceId)?.status === 'online', 2_000)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('force-closes a session that stops answering heartbeats and reconnects', async () => {
+    const fixture = await makeBroker({
+      sessionPingIntervalMs: 10,
+      heartbeatDeadAfter: 2,
+      ping: async () => {
+        throw new Error('websocket is wedged')
+      },
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote' })
+      await fixture.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      await fixture.broker.connectDevice(daemonSide.deviceId)
+      assert.equal(fixture.connected.length, 1)
+      // A wedged multiplexer never emits a transport close; only the heartbeat
+      // watchdog can discover it.
+      await waitFor(() => fixture.connected[0]?.open === false, 3_000)
+      // The forced close is finalized through the normal close path: it is
+      // audited with the watchdog cause and the reconnect is scheduled.
+      await waitForAsync(async () => (await fixture.broker.listAudit(30))
+        .some(entry => entry.action === 'session.closed' && entry.detail === 'heartbeat-timeout'))
+      // A watchdog close has no carrier code, so a stale one from an older
+      // session must not be attributed to it.
+      assert.equal(connectionDiagnostics(fixture.broker, daemonSide.deviceId).lastClose, null)
+      await waitFor(() => fixture.connected.length >= 2, 5_000)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('treats a missed heartbeat as advisory until the threshold is reached', async () => {
+    let pings = 0
+    let misses = 2
+    const fixture = await makeBroker({
+      sessionPingIntervalMs: 10,
+      ping: async () => {
+        pings += 1
+        if (misses > 0) {
+          misses -= 1
+          throw new Error('transient heartbeat miss')
+        }
+        return Date.now()
+      },
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote' })
+      await fixture.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      await fixture.broker.connectDevice(daemonSide.deviceId)
+      // Two misses, then a successful heartbeat: below the threshold nothing
+      // may close, and the failures reset.
+      await waitFor(() => pings >= 3, 3_000)
+      assert.equal(fixture.connected[0]?.open, true, 'two misses must not close the session')
+      await waitFor(() => connectionDiagnostics(fixture.broker, daemonSide.deviceId).heartbeatFailures === 0, 2_000)
+      const audit = await fixture.broker.listAudit(30)
+      assert.equal(
+        audit.some(entry => entry.action === 'session.closed'),
+        false,
+        'a recovered miss must not be audited as a close',
+      )
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('never reconnects a device the user disconnected manually', async () => {
+    const fixture = await makeBroker({ sessionPingIntervalMs: 20 })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote' })
+      await fixture.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      await fixture.broker.connectDevice(daemonSide.deviceId)
+      assert.equal(fixture.connected.length, 1)
+      await fixture.broker.disconnectDevice(daemonSide.deviceId)
+      // ~15 supervision ticks
+      await new Promise(resolve => setTimeout(resolve, 300))
+      assert.equal(fixture.connected.length, 1, 'manual disconnect must stay disconnected')
+      const view = fixture.broker.state().devices.find(device => device.deviceId === daemonSide.deviceId)
+      assert.equal(view?.status, 'offline')
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('rolls back a pending first-contact when the heartbeat watchdog closes it', async () => {
+    const fixture = await makeBroker({
+      sessionPingIntervalMs: 10,
+      heartbeatDeadAfter: 2,
+      pairingApprovalTimeoutMs: 60_000,
+      sessionPairing: { approval: 'pending', requestId: 'req-heartbeat' },
+      rpc: method => (method === 'pair.status' ? { state: 'pending' } : { protocol: 1 }),
+      ping: async () => {
+        throw new Error('websocket is wedged')
+      },
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote daemon' })
+      const ticket = createPairingTicket({
+        identity: daemonSide,
+        endpoints: [{ k: 'direct', url: 'ws://192.0.2.1:45871/mesh' }],
+        token: Buffer.alloc(32, 11).toString('base64url'),
+        now: Date.now(),
+      })
+      await fixture.broker.pairWithLink(ticket.link)
+      await waitForAsync(async () => (await fixture.broker.listAudit(30))
+        .some(entry => entry.action === 'session.closed' && entry.detail === 'pairing-closed'), 4_000)
+      // The pinned record is rolled back and the device disappears: a forced
+      // close during first contact must reach H3's terminal cleanup.
+      assert.equal(fixture.store.findPeer('daemons', daemonSide.deviceId), undefined)
+      assert.equal(
+        fixture.broker.state().devices.some(device => device.deviceId === daemonSide.deviceId),
+        false,
+      )
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('recovers a device stranded without a session or a reconnect timer', async () => {
+    const fixture = await makeBroker({ sessionPingIntervalMs: 20 })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote' })
+      await fixture.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      await fixture.broker.connectDevice(daemonSide.deviceId)
+      assert.equal(fixture.connected.length, 1)
+      // Reproduce the field stall: the runtime still points at a session that is
+      // gone and nothing scheduled a reconnect. Without the watchdog this
+      // survives until the DSH process restarts.
+      const runtime = runtimeState(fixture.broker, daemonSide.deviceId)
+      runtime.session = undefined
+      runtime.reconnectTimer = undefined
+      runtime.connecting = undefined
+      await waitFor(() => fixture.connected.length >= 2, 5_000)
+      await waitFor(() => fixture.broker.state().devices
+        .find(device => device.deviceId === daemonSide.deviceId)?.status === 'online', 2_000)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('keeps escalating the backoff while sessions die immediately, and resets it once one is stable', async () => {
+    // A long ping interval means no success can reset the counter inside the
+    // window; a flapping link must not reconnect every second.
+    const flapping = await makeBroker({ sessionPingIntervalMs: 60_000 })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote' })
+      await flapping.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      await flapping.broker.connectDevice(daemonSide.deviceId)
+      flapping.connected[0]?.close()
+      await waitFor(() => flapping.connected.length >= 2, 5_000)
+      assert.equal(connectionDiagnostics(flapping.broker, daemonSide.deviceId).reconnectAttempt, 1)
+      flapping.connected[1]?.close()
+      await waitFor(() => flapping.connected.length >= 3, 5_000)
+      assert.equal(connectionDiagnostics(flapping.broker, daemonSide.deviceId).reconnectAttempt, 2)
+    } finally {
+      await flapping.cleanup()
+    }
+
+    // A session that answers a heartbeat is healthy: the next drop gets the
+    // short delay again instead of inheriting an ever-growing backoff.
+    const stable = await makeBroker({ sessionPingIntervalMs: 20 })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote stable' })
+      await stable.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      await stable.broker.connectDevice(daemonSide.deviceId)
+      stable.connected[0]?.close()
+      await waitFor(() => stable.connected.length >= 2, 5_000)
+      await waitFor(() => connectionDiagnostics(stable.broker, daemonSide.deviceId).reconnectAttempt === 0, 3_000)
+    } finally {
+      await stable.cleanup()
+    }
+  })
+
+  it('records the carrier close code in the audit and diagnostics without the reason', async () => {
+    const transports: MeshTransport[] = []
+    const sessions: FakeMeshSession[] = []
+    const fixture = await makeBroker({
+      connector: {
+        async connect(connectOptions: ControllerConnectOptions): Promise<{ session: MeshSession }> {
+          const transport = connectOptions.transport
+          transports.push(transport)
+          const session = new FakeMeshSession()
+          sessions.push(session)
+          // Mirror the real channel: subscribe after the broker registered its
+          // own listener, then end the session when the carrier dies.
+          transport.onClose(() => {
+            session.close()
+          })
+          return { session }
+        },
+      },
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote' })
+      await fixture.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      await fixture.broker.connectDevice(daemonSide.deviceId)
+      assert.equal(transports.length, 1)
+      transports[0]?.close(1006, 'relay close reason that must stay in the log')
+      await waitFor(() => sessions[0]?.open === false, 2_000)
+      await waitForAsync(async () => (await fixture.broker.listAudit(50))
+        .some(entry => entry.action === 'session.closed' && entry.detail === 'disconnected:1006'))
+      const connection = connectionDiagnostics(fixture.broker, daemonSide.deviceId)
+      assert.equal(connection.lastClose?.code, 1006)
+      assert.equal(typeof connection.lastClose?.at, 'string')
+      // The peer-provided reason is never exposed in diagnostics.
+      assert.equal(JSON.stringify(connection.lastClose).includes('must stay in the log'), false)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('keeps a restored pairing offline after a denied re-pairing instead of reconnecting it', async () => {
+    const fixture = await makeBroker({
+      sessionPingIntervalMs: 20,
+      sessionPairing: { approval: 'pending', requestId: 'req-denied' },
+      rpc: method => (method === 'pair.status' ? { state: 'denied' } : { protocol: 1 }),
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Remote daemon' })
+      // The device is already paired; the user then tries to pair it again.
+      await fixture.store.upsertPeer('daemons', oneEndpoint(daemonSide))
+      const ticket = createPairingTicket({
+        identity: daemonSide,
+        endpoints: [{ k: 'direct', url: 'ws://192.0.2.1:45871/mesh' }],
+        token: Buffer.alloc(32, 5).toString('base64url'),
+        now: Date.now(),
+      })
+      await fixture.broker.pairWithLink(ticket.link)
+      const runtime = runtimeState(fixture.broker, daemonSide.deviceId)
+      await waitFor(() => runtime.pairingTerminal === true, 3_000)
+      // The previous pairing record is restored, and the runtime is kept in its
+      // terminal state so the supervision sweep cannot dial it again.
+      assert.ok(fixture.store.findPeer('daemons', daemonSide.deviceId) !== undefined)
+      assert.equal(runtimeState(fixture.broker, daemonSide.deviceId), runtime)
+      const attempts = fixture.connected.length
+      await new Promise(resolve => setTimeout(resolve, 500))
+      assert.equal(fixture.connected.length, attempts, 'a terminal re-pairing must not auto-reconnect')
+      const view = fixture.broker.state().devices.find(device => device.deviceId === daemonSide.deviceId)
+      assert.equal(view?.status, 'offline')
+      assert.match(view?.statusDetail ?? '', /denied/u)
+      // An explicit connect (user action or DSH start) clears the terminal state
+      // synchronously, before the dial starts, so the sweep cannot race it.
+      void fixture.broker.connectDevice(daemonSide.deviceId).catch(() => undefined)
+      assert.equal(runtime.pairingTerminal, false, 'connectDevice must clear pairingTerminal eagerly')
+      assert.equal(runtime.manualDisconnect, false, 'connectDevice must clear manualDisconnect eagerly')
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+})

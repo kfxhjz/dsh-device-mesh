@@ -4,7 +4,10 @@
  */
 
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
+
+import { WebSocketServer } from 'ws'
 
 import {
   buildRelayUrl,
@@ -81,7 +84,9 @@ function isPong(value: unknown): boolean {
 }
 
 test('relay v2: connected opens a data socket, forwards 64 KiB, answers ping', async () => {
-  const harness = await startV2Harness()
+  // 120 ms (not 40) keeps this stable when the whole suite runs in parallel:
+  // a pong delayed past one interval is a scheduling artifact, not a bug.
+  const harness = await startV2Harness({ heartbeatMs: 120 })
   const client = await connectRelayClient({
     url: harness.mock.url,
     serverId: SERVER_ID,
@@ -121,8 +126,8 @@ test('relay v2: connected opens a data socket, forwards 64 KiB, answers ping', a
       'control pong',
     )
 
-    // A 40 ms WS heartbeat survived several intervals without killing anything.
-    await sleep(160)
+    // A 120 ms WS heartbeat survived several intervals without killing anything.
+    await sleep(480)
     assert.equal(harness.daemon.connected, true)
     assert.equal(harness.clients.length, 1)
     assert.equal(harness.mock.hasDataSocket(entry.connectionId), true)
@@ -459,5 +464,219 @@ test('relay: onConnect fires again after a control socket reconnect', async () =
   } finally {
     await daemon.close()
     await mock.close()
+  }
+})
+
+test('relay: re-registers a control socket the relay never syncs', async () => {
+  // A relay that accepts the control upgrade but never sends `sync` offers no
+  // data route, so no controller can connect. The daemon must not trust the
+  // healthy-looking socket forever: it has to force a re-registration.
+  const httpServer = createServer()
+  const wss = new WebSocketServer({ noServer: true })
+  let controls = 0
+  httpServer.on('upgrade', (request, socket, head) => {
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      controls += 1
+      ws.on('error', () => {})
+    })
+  })
+  await new Promise<void>((resolve) => {
+    httpServer.listen(0, '127.0.0.1', resolve)
+  })
+  const address = httpServer.address()
+  assert.ok(address !== null && typeof address !== 'string')
+  const logs = captureLogs()
+  const daemon = startRelayDaemon({
+    url: `ws://127.0.0.1:${String(address.port)}/ws`,
+    serverId: `${SERVER_ID}-nosync`,
+    version: 2,
+    syncTimeoutMs: 60,
+    minBackoffMs: 20,
+    maxBackoffMs: 50,
+    heartbeatMs: 0,
+    logger: logs.logger,
+  })
+  void daemon.ready.catch(() => undefined)
+  try {
+    await waitForCondition(() => controls >= 2, 3_000, 'control socket re-registration')
+    assert.ok(logs.messages.some(line => line.includes('never synced')))
+  } finally {
+    await daemon.close()
+    for (const client of wss.clients) client.terminate()
+    wss.close()
+    httpServer.closeAllConnections?.()
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => {
+        resolve()
+      })
+    })
+  }
+})
+
+test('relay: v1 disconnect reasons are redacted like v2', async () => {
+  const secret = 'SID_bearer_secret_v1_echoed'
+  const logs = captureLogs()
+  const httpServer = createServer()
+  const wss = new WebSocketServer({ noServer: true })
+  httpServer.on('upgrade', (request, socket, head) => {
+    const url = new URL(request.url ?? '/', 'http://relay')
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      ws.on('error', () => {})
+      const sid = url.searchParams.get('serverId') ?? ''
+      ws.close(1008, `policy says no ${sid}`)
+    })
+  })
+  await new Promise<void>((resolve) => {
+    httpServer.listen(0, '127.0.0.1', resolve)
+  })
+  const address = httpServer.address()
+  assert.ok(address !== null && typeof address !== 'string')
+  const daemon = startRelayDaemon({
+    url: `ws://127.0.0.1:${String(address.port)}/ws`,
+    serverId: secret,
+    version: 1,
+    minBackoffMs: 20,
+    maxBackoffMs: 50,
+    heartbeatMs: 0,
+    logger: logs.logger,
+  })
+  const disconnects: TransportCloseInfo[] = []
+  daemon.onDisconnect(info => disconnects.push(info))
+  void daemon.ready.catch(() => undefined)
+  try {
+    await waitForCondition(() => disconnects.length >= 1, 3_000, 'v1 disconnect event')
+  } finally {
+    await daemon.close()
+    for (const client of wss.clients) client.terminate()
+    wss.close()
+    httpServer.closeAllConnections?.()
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => {
+        resolve()
+      })
+    })
+  }
+  const reason = disconnects[0]?.reason ?? ''
+  assert.equal(reason.includes(secret), false, `v1 reason leaked serverId: ${reason}`)
+  assert.ok(reason.includes('<redacted>'), `v1 reason should be redacted, got ${reason}`)
+  for (const message of logs.messages) {
+    assert.equal(message.includes(secret), false, `log leaked serverId: ${message}`)
+  }
+})
+
+test('relay: control frames and close reasons echoing the serverId never reach the logs', async () => {
+  const secret = 'SID_bearer_secret_echoed_by_relay'
+  const logs = captureLogs()
+  const httpServer = createServer()
+  const wss = new WebSocketServer({ noServer: true })
+  httpServer.on('upgrade', (request, socket, head) => {
+    const url = new URL(request.url ?? '/', 'http://relay')
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      ws.on('error', () => {})
+      const sid = url.searchParams.get('serverId') ?? ''
+      // A relay is allowed to write any frame type and close reason, including
+      // the routing secret it received: the transport must never echo them.
+      ws.send(JSON.stringify({ type: `unknown-${sid}` }))
+      setTimeout(() => {
+        ws.close(1008, `unknown server ${sid}`)
+      }, 10)
+    })
+  })
+  await new Promise<void>((resolve) => {
+    httpServer.listen(0, '127.0.0.1', resolve)
+  })
+  const address = httpServer.address()
+  assert.ok(address !== null && typeof address !== 'string')
+  const daemon = startRelayDaemon({
+    url: `ws://127.0.0.1:${String(address.port)}/ws`,
+    serverId: secret,
+    version: 2,
+    minBackoffMs: 20,
+    maxBackoffMs: 50,
+    heartbeatMs: 0,
+    logger: logs.logger,
+  })
+  void daemon.ready.catch(() => undefined)
+  try {
+    await waitForCondition(
+      () => logs.messages.some(message => message.includes('<redacted>')),
+      3_000,
+      'redacted close reason',
+    )
+  } finally {
+    await daemon.close()
+    for (const client of wss.clients) client.terminate()
+    wss.close()
+    httpServer.closeAllConnections?.()
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => {
+        resolve()
+      })
+    })
+  }
+  for (const message of logs.messages) {
+    assert.equal(message.includes(secret), false, `log leaked serverId: ${message}`)
+  }
+})
+
+test('relay: data-route exhaustion does not reset the control reconnect backoff', async () => {
+  // The relay keeps a healthy control socket and advertises a route, but every
+  // data socket is refused. Re-registering the control channel is the only
+  // recovery, and its delay must escalate instead of restarting at the floor.
+  const logs = captureLogs()
+  const httpServer = createServer()
+  const wss = new WebSocketServer({ noServer: true })
+  httpServer.on('upgrade', (request, socket, head) => {
+    const url = new URL(request.url ?? '/', 'http://relay')
+    if (url.searchParams.get('role') !== 'server' || url.searchParams.has('connectionId')) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      socket.destroy()
+      return
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      ws.on('error', () => {})
+      ws.send(JSON.stringify({ type: 'sync', connectionIds: ['conn_aaaaaaaaaaaaaaaa'] }))
+      setTimeout(() => {
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify({ type: 'connected', connectionId: 'conn_aaaaaaaaaaaaaaaa' }))
+        }
+      }, 5)
+    })
+  })
+  await new Promise<void>((resolve) => {
+    httpServer.listen(0, '127.0.0.1', resolve)
+  })
+  const address = httpServer.address()
+  assert.ok(address !== null && typeof address !== 'string')
+  const daemon = startRelayDaemon({
+    url: `ws://127.0.0.1:${String(address.port)}/ws`,
+    serverId: `${SERVER_ID}-datadown`,
+    version: 2,
+    minBackoffMs: 10,
+    maxBackoffMs: 500,
+    backoffJitter: 0,
+    heartbeatMs: 0,
+    dataRetryDelayMs: 5,
+    logger: logs.logger,
+  })
+  void daemon.ready.catch(() => undefined)
+  try {
+    // A healthy sync resets the counter to 0; each unattachable-data-route
+    // re-registration must keep it climbing instead (no reset on that sync).
+    await waitForCondition(
+      () => (daemon.reconnectAttempt ?? 0) >= 2,
+      5_000,
+      'two escalating control reconnects',
+    )
+  } finally {
+    await daemon.close()
+    for (const client of wss.clients) client.terminate()
+    wss.close()
+    httpServer.closeAllConnections?.()
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => {
+        resolve()
+      })
+    })
   }
 })

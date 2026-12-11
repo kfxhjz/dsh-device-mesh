@@ -34,7 +34,7 @@ import { PortalDaemon } from './portal-daemon.ts'
 import { PortalController } from './portal-controller.ts'
 import { connectDirect, startDirectListener } from './transport/direct.ts'
 import { connectRelayClient, startRelayDaemon } from './transport/relay.ts'
-import type { MeshTransport } from '../shared/transport.ts'
+import type { MeshTransport, TransportCloseInfo } from '../shared/transport.ts'
 import { WorkspaceProvider } from './workspaces.ts'
 import { createWebApi } from './web-api.ts'
 import type { WebApi } from './web-api.ts'
@@ -206,8 +206,10 @@ function createPortalOpener(config: ResolvedMeshPluginConfig, logger: MeshLogger
 /**
  * Wire an accepted inbound daemon transport into the Noise channel.
  * @param options - transport, store, broker and logger.
+ * @internal Exported only for the inbound close-diagnostics test; callers must
+ * go through {@link apply}/{@link createHostRuntime}.
  */
-async function acceptInboundTransport(options: {
+export async function acceptInboundTransport(options: {
   readonly transport: MeshTransport
   readonly store: MeshStore
   readonly broker: DeviceMeshBroker
@@ -219,6 +221,12 @@ async function acceptInboundTransport(options: {
   const { transport, store, broker, logger, releaseSlot } = options
   const identity = store.getIdentity()
   logger.debug(`device-mesh: inbound ${transport.kind} transport from ${transport.remoteLabel}; starting channel`)
+  // The session layer reports a lost transport as a bare `session.closed`; keep
+  // the carrier code so the audit trail explains *why* a controller dropped.
+  const transportClose: { current: TransportCloseInfo | undefined } = { current: undefined }
+  transport.onClose((info) => {
+    transportClose.current = info
+  })
   const authenticatedController: { deviceId: string | undefined } = { deviceId: undefined }
   const handlers = broker.createDaemonHandlers(() => authenticatedController.deviceId)
   let session: MeshSession
@@ -275,7 +283,8 @@ async function acceptInboundTransport(options: {
   releaseSlot()
   broker.noteInboundOpened(deviceId, session)
   void session.closed.then(() => {
-    broker.noteInboundClosed(deviceId, session)
+    const code = transportClose.current?.code
+    broker.noteInboundClosed(deviceId, session, code === undefined ? 'inbound' : `inbound:${String(code)}`)
   })
   logger.info(`device-mesh: inbound ${transport.kind} session established with ${deviceId}`)
 }

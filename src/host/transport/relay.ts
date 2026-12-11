@@ -25,6 +25,7 @@ import {
   logWarn,
   MAX_WS_PAYLOAD_BYTES,
   openWebSocket,
+  redactSecret,
   terminateQuietly,
   WebSocketMeshTransport,
 } from './common.ts'
@@ -38,14 +39,33 @@ const CONTROL_MAX_PAYLOAD = 128 * 1024
 const DEFAULT_MIN_BACKOFF_MS = 1_000
 const DEFAULT_MAX_BACKOFF_MS = 30_000
 const DEFAULT_DATA_RETRY_LIMIT = 3
+/** Base delay between data-socket attach attempts (1 s, 2 s, 3 s, …). */
+const DEFAULT_DATA_RETRY_DELAY_MS = 1_000
 /** Cap on concurrent relay data sockets so a misbehaving relay cannot exhaust FDs. */
 const DEFAULT_MAX_DATA_SOCKETS = 64
+/**
+ * A control socket the relay accepted but never `sync`ed is useless: no data
+ * route is ever offered, so controllers cannot connect at all. The relay syncs
+ * immediately after the upgrade; waiting this long means the session is wedged
+ * and only a fresh control socket (a full re-registration) can recover it.
+ */
+const DEFAULT_SYNC_TIMEOUT_MS = 15_000
 
 export interface RelayDaemonExtraOptions extends RelayDaemonOptions {
   /** WS ping interval in milliseconds; `0` disables it. Default 10_000. */
   readonly heartbeatMs?: number
   /** HTTP upgrade timeout; default 15_000. */
   readonly handshakeTimeoutMs?: number
+  /**
+   * How long a control socket may stay open without the relay's `sync` frame
+   * before it is dropped and re-established. Default 15_000.
+   */
+  readonly syncTimeoutMs?: number
+  /**
+   * Base delay between data-socket attach retries; the n-th retry waits
+   * `n * dataRetryDelayMs` (capped at 5 s). Default 1_000. Tests shorten it.
+   */
+  readonly dataRetryDelayMs?: number
   /** Reconnect jitter as a fraction of the delay; default 0.2. */
   readonly backoffJitter?: number
   /** Maximum concurrent data sockets tracked by a v2 daemon. Default 64. */
@@ -241,6 +261,11 @@ abstract class RelayDaemonBase implements RelayDaemon {
   abstract get connected(): boolean
   abstract close(): Promise<void>
 
+  /** Diagnostic: consecutive control-socket reconnect attempts since the last sync. */
+  get reconnectAttempt(): number {
+    return this.backoffAttempt
+  }
+
   onClient(listener: RelayDaemonClientHandler): () => void {
     this.clientListeners.add(listener)
     return () => {
@@ -329,8 +354,18 @@ abstract class RelayDaemonBase implements RelayDaemon {
 
 class RelayDaemonV2Impl extends RelayDaemonBase {
   private readonly maxDataSockets: number
+  private readonly syncTimeoutMs: number
+  private readonly dataRetryDelayMs: number
   private control: WebSocket | undefined
   private stopControlHeartbeat: (() => void) | undefined
+  private syncTimer: NodeJS.Timeout | undefined
+  /**
+   * The last control reconnect was forced by data-route exhaustion rather than
+   * by the control socket itself. A `sync` on such a reconnect must not reset
+   * the reconnect backoff, or a relay that keeps advertising an unattachable
+   * route is re-registered at the minimum delay forever.
+   */
+  private reconnectForDataRoute = false
   private synced = false
   private hadControl = false
   private readonly dataTransports = new Map<string, WebSocketMeshTransport>()
@@ -342,6 +377,11 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
   constructor(options: RelayDaemonExtraOptions) {
     super(options)
     this.maxDataSockets = Math.max(1, options.maxDataSockets ?? DEFAULT_MAX_DATA_SOCKETS)
+    this.syncTimeoutMs = Math.max(0, options.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS)
+    const retryDelay = options.dataRetryDelayMs
+    this.dataRetryDelayMs = typeof retryDelay === 'number' && Number.isFinite(retryDelay)
+      ? Math.max(1, Math.floor(retryDelay))
+      : DEFAULT_DATA_RETRY_DELAY_MS
   }
 
   start(): void {
@@ -376,6 +416,7 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
       if (this.control !== ws) return
       this.hadControl = true
       this.stopControlHeartbeat = startRelayHeartbeat(ws, this.heartbeatMs, this.logger)
+      this.armSyncTimer(ws)
       logDebug(this.logger, 'relay control socket open, waiting for sync')
     })
     ws.on('message', (data, isBinary) => {
@@ -412,6 +453,7 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
   private async doClose(): Promise<void> {
     this.closed = true
     this.synced = false
+    this.clearSyncTimer()
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = undefined
@@ -465,6 +507,7 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
     const record = parsed as { readonly type?: unknown; readonly connectionId?: unknown }
     switch (record.type) {
       case 'sync': {
+        this.clearSyncTimer()
         const rawIds = (parsed as { readonly connectionIds?: unknown }).connectionIds
         const ids = new Set<string>()
         if (Array.isArray(rawIds)) {
@@ -473,7 +516,14 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
           }
         }
         this.synced = true
-        this.resetBackoff()
+        if (this.reconnectForDataRoute) {
+          // Re-registered because no data route would attach: keep escalating
+          // the control reconnect delay until a data socket actually works.
+          this.reconnectForDataRoute = false
+          logDebug(this.logger, 'relay stayed reachable but not routable; keeping the reconnect backoff')
+        } else {
+          this.resetBackoff()
+        }
         this.readyDeferred.resolve()
         this.notifyConnect()
         this.reconcile(ids)
@@ -510,7 +560,9 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
         break
       }
       default:
-        logDebug(this.logger, `relay control ignored type ${String(record.type)}`)
+        // `type` is relay-controlled: never interpolate it (it can echo the
+        // bearer serverId or inject log lines).
+        logDebug(this.logger, 'relay control ignored an unknown frame type')
     }
   }
 
@@ -601,13 +653,27 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
       })
       this.dataTransports.set(connectionId, transport)
       this.dataRetryAttempts.delete(connectionId)
+      // A working data route proves the relay is usable again: clear both the
+      // escalation flag and the accumulated control reconnect backoff.
+      this.reconnectForDataRoute = false
+      this.resetBackoff()
       logDebug(this.logger, 'relay data socket attached')
       this.notifyClient(transport, connectionId)
     })
     ws.on('error', () => {
       logDebug(this.logger, 'relay data socket error')
     })
-    ws.once('close', () => {
+    ws.once('close', (code, reason) => {
+      // Only a genuine attach failure is interesting: the deliberate teardown
+      // paths (reconcile/control loss) delete the pending entry or clear
+      // `synced` before terminating the socket.
+      if (this.pendingData.get(connectionId) === ws && !this.closed && this.synced) {
+        const detail = redactSecret(closeReason(reason), this.options.serverId)
+        logDebug(
+          this.logger,
+          `relay data socket closed before attaching (${String(code)}${detail.length > 0 ? `: ${detail}` : ''})`,
+        )
+      }
       if (this.pendingData.get(connectionId) === ws) {
         this.pendingData.delete(connectionId)
         this.scheduleDataRetry(connectionId)
@@ -620,7 +686,19 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
     if (this.dataRetryTimers.has(connectionId)) return
     const attempts = (this.dataRetryAttempts.get(connectionId) ?? 0) + 1
     if (attempts > DEFAULT_DATA_RETRY_LIMIT) {
-      logWarn(this.logger, 'relay data socket failed repeatedly; waiting for the next sync')
+      // The relay still advertises this route but no data socket attaches while
+      // the control socket looks healthy: a stale relay-side registration makes
+      // the daemon unreachable and waiting for a sync that may never come leaves
+      // it that way until DSH restarts. Re-registering the control socket is the
+      // only recoverable action, so do it once no data socket is working.
+      if (this.dataTransports.size === 0) {
+        logWarn(this.logger, 'relay data socket failed repeatedly; reopening the control channel')
+        this.reconnectForDataRoute = true
+        const control = this.control
+        if (control !== undefined) safeTerminate(control)
+      } else {
+        logWarn(this.logger, 'relay data socket failed repeatedly; waiting for the next sync')
+      }
       return
     }
     this.dataRetryAttempts.set(connectionId, attempts)
@@ -628,7 +706,7 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
       this.dataRetryTimers.delete(connectionId)
       if (this.closed || !this.synced || !this.knownIds.has(connectionId)) return
       this.attachData(connectionId)
-    }, Math.min(1_000 * attempts, 5_000))
+    }, Math.min(this.dataRetryDelayMs * attempts, Math.max(this.dataRetryDelayMs, 5_000)))
     timer.unref?.()
     this.dataRetryTimers.set(connectionId, timer)
   }
@@ -644,6 +722,7 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
 
   private handleControlClose(code: number, reason: string): void {
     this.control = undefined
+    this.clearSyncTimer()
     this.stopControlHeartbeat?.()
     this.stopControlHeartbeat = undefined
     this.synced = false
@@ -661,10 +740,39 @@ class RelayDaemonV2Impl extends RelayDaemonBase {
     const wasConnected = this.hadControl
     this.hadControl = false
     if (wasConnected) {
-      logWarn(this.logger, 'relay control socket closed')
-      this.notifyDisconnect({ code, reason, local: false })
+      // The reason is relay-provided and the relay knows the bearer `serverId`:
+      // never let it reach a log line unredacted.
+      const safeReason = redactSecret(reason, this.options.serverId)
+      logWarn(
+        this.logger,
+        `relay control socket closed (${String(code)}${safeReason.length > 0 ? `: ${safeReason}` : ''})`,
+      )
+      this.notifyDisconnect({ code, reason: safeReason, local: false })
     }
     this.scheduleReconnect()
+  }
+
+  /**
+   * Drop a control socket the relay never synced.
+   * @param ws - the socket that just opened (ignored when it was replaced).
+   */
+  private armSyncTimer(ws: WebSocket): void {
+    this.clearSyncTimer()
+    if (!(this.syncTimeoutMs > 0)) return
+    const timer = setTimeout(() => {
+      this.syncTimer = undefined
+      if (this.control !== ws || this.synced) return
+      logWarn(this.logger, `relay control socket never synced within ${this.syncTimeoutMs}ms; reconnecting`)
+      terminateQuietly(ws)
+    }, this.syncTimeoutMs)
+    timer.unref?.()
+    this.syncTimer = timer
+  }
+
+  private clearSyncTimer(): void {
+    if (this.syncTimer === undefined) return
+    clearTimeout(this.syncTimer)
+    this.syncTimer = undefined
   }
 
   private sendControlJson(payload: { readonly type: 'pong'; readonly ts: number }): void {
@@ -812,7 +920,13 @@ class RelayDaemonV1Impl extends RelayDaemonBase {
       const wasConnected = this.hadSocket
       this.hadSocket = false
       if (wasConnected) {
-        this.notifyDisconnect({ code, reason: closeReason(reason), local: false })
+        // Same invariant as v2: a relay-provided reason may contain the bearer
+        // serverId, so it is redacted before leaving this module.
+        this.notifyDisconnect({
+          code,
+          reason: redactSecret(closeReason(reason), this.options.serverId),
+          local: false,
+        })
       }
       this.scheduleReconnect()
     })

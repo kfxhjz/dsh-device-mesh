@@ -31,6 +31,7 @@ import type {
   RelayDaemon,
   RelayDaemonOptions,
   RelayClientOptions,
+  TransportCloseInfo,
 } from '../shared/transport.ts'
 import { DIRECT_MAX_CONNECTIONS, HANDSHAKE_TIMEOUT_MS, isRecord, MAX_INBOUND_SESSIONS, MAX_INBOUND_SESSIONS_PER_CONTROLLER, ENDPOINT_DIAL_TIMEOUT_MS, PAIRING_APPROVAL_TIMEOUT_MS, PAIRING_CONNECT_TIMEOUT_MS, RECONNECT_MAX_MS, RECONNECT_MIN_MS, SESSION_PING_INTERVAL_MS, silentLogger } from './config.ts'
 import type { MeshLogger } from './config.ts'
@@ -120,6 +121,16 @@ export interface BrokerOptions {
   readonly appVersion?: string
   readonly now?: () => number
   readonly offline?: boolean
+  /**
+   * Liveness/watchdog interval for open controller sessions.
+   * Defaults to {@link SESSION_PING_INTERVAL_MS}; tests shorten it.
+   */
+  readonly sessionPingIntervalMs?: number
+  /**
+   * Consecutive application-heartbeat misses that force a reconnect.
+   * Defaults to 3; tests shorten it.
+   */
+  readonly heartbeatDeadAfter?: number
   /** Bind address of the direct listener (default `0.0.0.0`). */
   readonly directHost?: string
   /**
@@ -140,6 +151,16 @@ interface DaemonRuntime {
   status: DeviceStatus
   detail: string | undefined
   session: MeshSession | undefined
+  /** Close code/reason of the current attempt's transport, for diagnostics only. */
+  lastTransportClose: TransportCloseInfo | undefined
+  /** Wall-clock ms when {@link lastTransportClose} was recorded. */
+  lastTransportCloseAt: number | undefined
+  /**
+   * Why a watchdog (not the carrier) is closing the current session, e.g.
+   * `heartbeat-timeout`. Consumed by the session-close finalizer so the audit
+   * trail names the cause even though no transport close code exists yet.
+   */
+  pendingCloseDetail: string | undefined
   remoteWorkspaces: WorkspacesResult | undefined
   remoteWorkspacesAt: string | undefined
   reconnectAttempt: number
@@ -184,6 +205,22 @@ interface PortalRecord {
 
 /** Minimum interval between persisting heartbeat `lastSeenAt` updates to `peers.json`. */
 const LAST_SEEN_PERSIST_INTERVAL_MS = 5 * 60 * 1000
+
+/**
+ * Upper bound on how long a terminal first-contact cleanup may keep the
+ * supervision sweep away from its device. A stuck cleanup is itself abnormal;
+ * after this long the sweep resumes (with a warning) instead of disabling
+ * recovery until the next DSH restart.
+ */
+const PAIRING_FINALIZE_TIMEOUT_MS = 30_000
+
+/**
+ * Consecutive missed application heartbeats before a controller session is
+ * force-closed. A missed `ping` alone is advisory (relay jitter), but three
+ * misses over 90 s mean the multiplexer is wedged even if no transport close
+ * ever arrived; leaving it online would strand the device until DSH restarts.
+ */
+const HEARTBEAT_DEAD_AFTER = 3
 
 /** Result of opening the local pairing view. */
 export interface CreatedPairingTicket {
@@ -252,6 +289,8 @@ export class DeviceMeshBroker {
   private readonly appVersion: string
   private readonly now: () => number
   private readonly offline: boolean
+  private readonly sessionPingIntervalMs: number
+  private readonly heartbeatDeadAfter: number
   private readonly directHost: string
   private readonly pairingApprovalTimeoutMs: number
   private readonly onInboundTransportCallback: ((transport: MeshTransport, source: 'direct' | 'relay') => void) | undefined
@@ -283,6 +322,15 @@ export class DeviceMeshBroker {
   private started = false
   private pingTimer: NodeJS.Timeout | undefined
   private pruneTimer: NodeJS.Timeout | undefined
+  /** Reentrancy guard: a slow heartbeat tick must not overlap the next one. */
+  private polling = false
+  /**
+   * Devices whose terminal first-contact cleanup is still in flight. The
+   * supervision sweep must not recreate a runtime (and dial) for a record that
+   * is about to be rolled back or restored. The value is the safety timer that
+   * lifts the guard if the cleanup never settles.
+   */
+  private readonly pairingFinalizing = new Map<string, NodeJS.Timeout>()
   private readonly listeners = new Set<() => void>()
 
   constructor(options: BrokerOptions) {
@@ -297,6 +345,16 @@ export class DeviceMeshBroker {
     this.appVersion = options.appVersion ?? '0.0.0'
     this.now = options.now ?? Date.now
     this.offline = options.offline ?? false
+    // Both are test seams on a public options object: a zero/NaN interval
+    // would busy-loop the timer, so floor them instead of trusting the caller.
+    const pingInterval = options.sessionPingIntervalMs
+    this.sessionPingIntervalMs = typeof pingInterval === 'number' && Number.isFinite(pingInterval)
+      ? Math.max(10, Math.floor(pingInterval))
+      : SESSION_PING_INTERVAL_MS
+    const deadAfter = options.heartbeatDeadAfter
+    this.heartbeatDeadAfter = typeof deadAfter === 'number' && Number.isFinite(deadAfter)
+      ? Math.max(1, Math.floor(deadAfter))
+      : HEARTBEAT_DEAD_AFTER
     this.directHost = options.directHost ?? '0.0.0.0'
     this.pairingApprovalTimeoutMs = options.pairingApprovalTimeoutMs ?? PAIRING_APPROVAL_TIMEOUT_MS
     this.onInboundTransportCallback = options.onInboundTransport
@@ -340,8 +398,12 @@ export class DeviceMeshBroker {
       void this.connectDevice(peer.deviceId).catch(() => undefined)
     }
     this.pingTimer = setInterval(() => {
-      void this.pollSessions()
-    }, SESSION_PING_INTERVAL_MS)
+      // The sweep runs watchdog code now (supervision, force-close): never let a
+      // failure there become an unhandled rejection in the host process.
+      void this.pollSessions().catch((error: unknown) => {
+        this.logger.warn(`device-mesh: session maintenance failed: ${errorMessage(error)}`)
+      })
+    }, this.sessionPingIntervalMs)
     this.pingTimer.unref?.()
     this.pruneTimer = setInterval(() => {
       this.pairing.pruneExpired()
@@ -710,13 +772,13 @@ export class DeviceMeshBroker {
   }
 
   /** Record that an inbound controller session ended. */
-  noteInboundClosed(controllerDeviceId: string, session: MeshSession): void {
+  noteInboundClosed(controllerDeviceId: string, session: MeshSession, detail = 'inbound'): void {
     const sessions = this.inbound.get(controllerDeviceId)
     if (sessions !== undefined) {
       sessions.delete(session)
       if (sessions.size === 0) this.inbound.delete(controllerDeviceId)
     }
-    void this.store.appendAudit({ action: 'session.closed', peer: controllerDeviceId, detail: 'inbound' })
+    void this.store.appendAudit({ action: 'session.closed', peer: controllerDeviceId, detail })
     this.changed()
   }
 
@@ -1225,6 +1287,9 @@ export class DeviceMeshBroker {
     if (peer.revokedAt !== null) throw new MeshRpcError('mesh/revoked', 'device has been revoked')
     const runtime = this.runtimeFor(deviceId)
     runtime.manualDisconnect = false
+    // An explicit connect (user action or DSH start) also ends a terminal
+    // first-contact outcome, so the supervision sweep resumes afterwards.
+    runtime.pairingTerminal = false
     if (runtime.session?.open === true) return this.requireView(deviceId)
     if (runtime.connecting !== undefined) {
       // Single-flight: a duplicate connect joins the attempt already running
@@ -1315,13 +1380,20 @@ export class DeviceMeshBroker {
           transport.close(4001, 'connect cancelled')
           throw new MeshRpcError('mesh/internal', 'connection attempt was cancelled')
         }
+        // Record why the carrier died. The session layer turns a transport close
+        // into `session.closed` without the code, and "the device just went
+        // offline" is not diagnosable after the fact.
+        const closeInfo: { current: TransportCloseInfo | undefined } = { current: undefined }
+        transport.onClose((info) => {
+          closeInfo.current = info
+        })
         const { session } = await connector.connect({
           transport,
           remote: peer,
           auth: { kind: 'paired' },
           signal: sessionSignal,
         })
-        if (!this.adoptSession(runtime, peer, session, epoch)) {
+        if (!this.adoptSession(runtime, peer, session, epoch, () => closeInfo.current)) {
           session.close()
           throw new MeshRpcError('mesh/internal', 'connection attempt was cancelled')
         }
@@ -1376,6 +1448,7 @@ export class DeviceMeshBroker {
     peer: PeerRecord,
     session: MeshSession,
     epoch: number,
+    closeInfo?: () => TransportCloseInfo | undefined,
   ): boolean {
     if (!this.canAdopt(runtime, peer, epoch)) {
       session.close()
@@ -1389,6 +1462,7 @@ export class DeviceMeshBroker {
       previous.close()
     }
     runtime.session = session
+    runtime.pendingCloseDetail = undefined
     runtime.heartbeatFailures = 0
     // Keep an open portal usable across a reconnect: swap its session instead
     // of closing the capability URL and forcing the user to reopen remote
@@ -1404,12 +1478,17 @@ export class DeviceMeshBroker {
       runtime.status = 'online'
       runtime.detail = undefined
     }
-    runtime.reconnectAttempt = 0
+    // Do not reset the reconnect backoff here: a session that dies within
+    // seconds must keep escalating it, or a flapping relay turns into a
+    // reconnect storm that keeps the link saturated. A session that answers a
+    // heartbeat is "stable" and resets the counter in {@link pollSessions}.
     if (runtime.reconnectTimer !== undefined) clearTimeout(runtime.reconnectTimer)
     runtime.reconnectTimer = undefined
     void session.closed.then(() => {
       if (runtime.session !== session) return
       runtime.session = undefined
+      const pendingDetail = runtime.pendingCloseDetail
+      runtime.pendingCloseDetail = undefined
       const wasPending = runtime.pairingSession === session
       runtime.pairingSession = undefined
       if (wasPending) {
@@ -1426,7 +1505,19 @@ export class DeviceMeshBroker {
         return
       }
       runtime.status = 'offline'
-      void this.store.appendAudit({ action: 'session.closed', peer: peer.deviceId, detail: 'disconnected' })
+      const close = closeInfo?.()
+      if (close !== undefined) {
+        runtime.lastTransportClose = close
+        runtime.lastTransportCloseAt = this.now()
+      }
+      const code = close?.code
+      void this.store.appendAudit({
+        action: 'session.closed',
+        peer: peer.deviceId,
+        detail: code !== undefined
+          ? `disconnected:${String(code)}`
+          : (pendingDetail ?? 'disconnected'),
+      })
       this.changed()
       if (!runtime.manualDisconnect && this.isAttemptCurrent(runtime, peer.deviceId, epoch)) {
         this.scheduleReconnect(peer.deviceId)
@@ -1571,30 +1662,112 @@ export class DeviceMeshBroker {
 
   /** Health-check open controller sessions (PROTOCOL.md §3.2). */
   private async pollSessions(): Promise<void> {
-    for (const [deviceId, runtime] of this.daemons) {
-      const session = runtime.session
-      if (session === undefined) continue
-      try {
-        await session.ping(5_000)
-        runtime.heartbeatFailures = 0
-        const nowMs = this.now()
-        const iso = new Date(nowMs).toISOString()
-        runtime.lastSeenAt = iso
-        if (nowMs - runtime.lastSeenPersistedAt >= LAST_SEEN_PERSIST_INTERVAL_MS) {
-          runtime.lastSeenPersistedAt = nowMs
-          void this.store.patchPeer('daemons', deviceId, { lastSeenAt: iso }).catch(() => {})
+    // Several wedged devices make one pass longer than the interval; a second
+    // pass must not count the same misses twice.
+    if (this.polling) return
+    this.polling = true
+    let forceClosed = false
+    try {
+      for (const [deviceId, runtime] of this.daemons) {
+        const session = runtime.session
+        if (session === undefined) continue
+        try {
+          await session.ping(5_000)
+          runtime.heartbeatFailures = 0
+          // The session answered a heartbeat, so the link is not flapping:
+          // retry the next failure from the short backoff again.
+          runtime.reconnectAttempt = 0
+          const nowMs = this.now()
+          const iso = new Date(nowMs).toISOString()
+          runtime.lastSeenAt = iso
+          if (nowMs - runtime.lastSeenPersistedAt >= LAST_SEEN_PERSIST_INTERVAL_MS) {
+            runtime.lastSeenPersistedAt = nowMs
+            void this.store.patchPeer('daemons', deviceId, { lastSeenAt: iso }).catch(() => {})
+          }
+        } catch {
+          runtime.heartbeatFailures += 1
+          // A lone miss is advisory: the transport close event is the authoritative
+          // liveness signal, and a relay's RPC round-trip can be dropped/queued
+          // while the tunnel itself is healthy. Sustained misses are different:
+          // closing only after several of them means a wedged multiplexer (no close
+          // event ever arrives) recovers instead of stranding the device until DSH
+          // restarts, while the old single-miss 10s loop cannot come back.
+          this.logger.warn(`device-mesh: session to ${deviceId} missed app heartbeat ${runtime.heartbeatFailures}`)
+          if (runtime.heartbeatFailures >= this.heartbeatDeadAfter && runtime.session === session) {
+            this.logger.warn(
+              `device-mesh: closing unresponsive session to ${deviceId} after `
+              + `${String(runtime.heartbeatFailures)} missed heartbeats`,
+            )
+            // The session layer resolves `session.closed` synchronously but runs
+            // its close hooks as microtasks; let them finalize (audit, H3
+            // rollback, reconnect) instead of being preempted by the sweep below.
+            runtime.pendingCloseDetail = 'heartbeat-timeout'
+            // No carrier close code describes a watchdog close: drop the stale
+            // one so diagnostics cannot attribute an older code to it.
+            runtime.lastTransportClose = undefined
+            runtime.lastTransportCloseAt = undefined
+            session.close()
+            forceClosed = true
+          }
         }
-      } catch {
-        runtime.heartbeatFailures += 1
-        // Do not close on an application-ping miss: the transport close event is
-        // the authoritative liveness signal, and a relay's RPC round-trip can be
-        // dropped/queued while the tunnel itself is healthy. Treating a missed
-        // ping as death produced a 10s reconnect loop that truncated portal
-        // assets (white remote SPA).
-        this.logger.warn(`device-mesh: session to ${deviceId} missed app heartbeat ${runtime.heartbeatFailures}`)
       }
+      if (forceClosed) {
+        // Yield a whole event-loop turn (not a microtask) so the close
+        // finalizer has certainly run before the sweep decides the device has
+        // no session; this does not depend on promise-reaction ordering.
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve)
+        })
+      }
+      this.superviseConnections()
+    } finally {
+      this.polling = false
     }
     this.changed()
+  }
+
+  /**
+   * Last-resort reconciliation of the controller role.
+   *
+   * Every disconnect path is supposed to schedule a reconnect, but a rare race
+   * (a cancelled attempt bumping the generation, a failed attempt that throws
+   * before its scheduling block, or a close hook that never runs) can leave a
+   * device offline with no timer and no session. Before this watchdog existed
+   * that state survived until the DSH process restarted. Running it on every
+   * heartbeat tick turns any such stall into "offline for at most one tick".
+   */
+  private superviseConnections(): void {
+    if (!this.started || this.offline) return
+    for (const peer of this.store.getPeers().daemons) {
+      if (peer.revokedAt !== null) continue
+      // A terminal first-contact cleanup is still rolling this record back or
+      // restoring it: dialing now would race the cleanup and resurrect it.
+      if (this.pairingFinalizing.has(peer.deviceId)) continue
+      // Without a cached endpoint a dial can only fail; `connectDevice` reports
+      // that, so do not spin the backoff on it.
+      if (peer.endpoints === undefined || peer.endpoints.length === 0) continue
+      // Create on demand so every recovery goes through the backoff timer
+      // below; a missing runtime must not mean an unthrottled dial every tick.
+      const runtime = this.runtimeFor(peer.deviceId)
+      if (runtime.manualDisconnect || runtime.pairingTerminal) continue
+      if (runtime.session?.open === true) continue
+      if (runtime.connecting !== undefined || runtime.reconnectTimer !== undefined) continue
+      // The session object is still here but not open: its close hook is either
+      // about to run (the normal case) or was lost. Do not clear the reference
+      // here: the hook owns the audit entry, the H3 rollback and the status
+      // transition, and stealing it would skip all three. Scheduling a
+      // reconnect is enough; a successful adopt replaces the closed session.
+      if (runtime.session !== undefined) {
+        this.logger.warn(
+          `device-mesh: session to ${peer.deviceId} closed without running its close hook; reconnecting`,
+        )
+      }
+      if (runtime.status === 'online' || runtime.status === 'connecting') {
+        runtime.status = 'offline'
+        runtime.detail = undefined
+      }
+      this.scheduleReconnect(peer.deviceId)
+    }
   }
 
   private prunePortalIdle(): void {
@@ -2003,6 +2176,18 @@ export class DeviceMeshBroker {
         status: runtime.status,
         detail: runtime.detail ?? null,
         reconnectAttempt: runtime.reconnectAttempt,
+        heartbeatFailures: runtime.heartbeatFailures,
+        // Only the close code: a reason string comes from the peer (or the
+        // relay) and must never carry routing secrets into a bug report.
+        lastClose: runtime.lastTransportClose === undefined
+          ? null
+          : {
+            code: runtime.lastTransportClose.code ?? null,
+            local: runtime.lastTransportClose.local === true,
+            at: runtime.lastTransportCloseAt === undefined
+              ? null
+              : new Date(runtime.lastTransportCloseAt).toISOString(),
+          },
         remoteWorkspacesAt: runtime.remoteWorkspacesAt ?? null,
       })),
       inbound: [...this.inbound.entries()].map(([deviceId, sessions]) => ({ deviceId, sessions: sessions.size })),
@@ -2118,6 +2303,49 @@ export class DeviceMeshBroker {
     if (!this.isAttemptCurrent(runtime, peer.deviceId, epoch)) return
     if (runtime.pairingTerminal) return
     runtime.pairingTerminal = true
+    // The cleanup below deletes/replaces the runtime and rolls the record back
+    // asynchronously; keep the supervision sweep away until it has finished.
+    this.startPairingFinalize(peer.deviceId)
+    try {
+      await this.finalizeFirstContact(runtime, peer, session, detail, auditDetail)
+    } finally {
+      this.endPairingFinalize(peer.deviceId)
+    }
+  }
+
+  /**
+   * Keep the supervision sweep off a device while its terminal pairing cleanup
+   * runs, with a safety timeout so a stuck cleanup cannot disable recovery.
+   * @param deviceId - device whose record is being rolled back or restored.
+   */
+  private startPairingFinalize(deviceId: string): void {
+    this.endPairingFinalize(deviceId)
+    const timer = setTimeout(() => {
+      this.pairingFinalizing.delete(deviceId)
+      this.logger.warn(
+        `device-mesh: terminal pairing cleanup for ${deviceId} did not finish; resuming supervision`,
+      )
+    }, PAIRING_FINALIZE_TIMEOUT_MS)
+    timer.unref?.()
+    this.pairingFinalizing.set(deviceId, timer)
+  }
+
+  /** Lift the terminal-cleanup guard once the cleanup settled. */
+  private endPairingFinalize(deviceId: string): void {
+    const timer = this.pairingFinalizing.get(deviceId)
+    if (timer === undefined) return
+    clearTimeout(timer)
+    this.pairingFinalizing.delete(deviceId)
+  }
+
+  /** Cleanup half of {@link failFirstContact}, after the terminal guards. */
+  private async finalizeFirstContact(
+    runtime: DaemonRuntime,
+    peer: PeerRecord,
+    session: MeshSession,
+    detail: string,
+    auditDetail: string,
+  ): Promise<void> {
     // Invalidate every other in-flight operation (and any watcher iteration).
     runtime.epoch += 1
     const rollbackEpoch = runtime.epoch
@@ -2130,17 +2358,28 @@ export class DeviceMeshBroker {
     if (runtime.reconnectTimer !== undefined) clearTimeout(runtime.reconnectTimer)
     runtime.reconnectTimer = undefined
     if (runtime.session === session) runtime.session = undefined
-    runtime.status = 'error'
-    runtime.detail = detail
     const rollback = runtime.pairingRollback
     runtime.pairingRollback = undefined
-    if (this.daemons.get(peer.deviceId) === runtime) this.daemons.delete(peer.deviceId)
+    if (rollback?.previous !== undefined) {
+      // A re-pairing of a device that is already paired failed terminally. The
+      // previous record is restored, so the device is still paired, but a denied
+      // or timed-out pairing attempt must not be retried automatically: keep the
+      // runtime in its terminal state so the supervision sweep skips it until
+      // the user connects explicitly or pairs again.
+      runtime.status = 'offline'
+      runtime.detail = detail
+    } else {
+      runtime.status = 'error'
+      runtime.detail = detail
+      if (this.daemons.get(peer.deviceId) === runtime) this.daemons.delete(peer.deviceId)
+    }
     try {
       session.close()
     } catch {
       // Already closed by the peer.
     }
-    this.changed()
+    // Persist the rollback before any observer can react (and possibly start an
+    // explicit connect that would bump the epoch and skip it).
     if (rollback !== undefined) {
       await this.rollbackFailedDaemonPeer(runtime, peer.deviceId, rollbackEpoch, rollback)
     }
@@ -2184,6 +2423,9 @@ export class DeviceMeshBroker {
       status: 'offline',
       detail: undefined,
       session: undefined,
+      lastTransportClose: undefined,
+      lastTransportCloseAt: undefined,
+      pendingCloseDetail: undefined,
       remoteWorkspaces: undefined,
       remoteWorkspacesAt: undefined,
       reconnectAttempt: 0,

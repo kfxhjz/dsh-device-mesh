@@ -92,6 +92,8 @@ export interface FakeMeshSessionOptions {
   readonly ws?: (params: Omit<PortalWsParams, 'streamId'>) => Promise<WsExchangeResult>
   /** Called when a WS exchange is opened (for assertions). */
   readonly onWs?: (params: Omit<PortalWsParams, 'streamId'>) => void
+  /** Heartbeat responder; defaults to resolving. Tests use it to wedge a session. */
+  readonly ping?: () => Promise<number>
 }
 
 /**
@@ -116,6 +118,7 @@ export class FakeMeshSession implements MeshSession {
   private readonly httpResponder: FakeMeshSessionOptions['http']
   private readonly wsResponder: FakeMeshSessionOptions['ws']
   private readonly onWsCallback: FakeMeshSessionOptions['onWs']
+  private readonly pingResponder: FakeMeshSessionOptions['ping']
 
   constructor(options: FakeMeshSessionOptions = {}, rpcResponder?: (method: string, params: unknown) => unknown) {
     this.remote = options.remote ?? fakeDescriptor()
@@ -125,6 +128,7 @@ export class FakeMeshSession implements MeshSession {
     this.httpResponder = options.http
     this.wsResponder = options.ws
     this.onWsCallback = options.onWs
+    this.pingResponder = options.ping
     this.rpcResponder = rpcResponder ?? (() => ({}))
     this.closed = new Promise<void>((resolve) => {
       this.closeResolvers.push(resolve)
@@ -163,6 +167,7 @@ export class FakeMeshSession implements MeshSession {
   }
 
   async ping(): Promise<number> {
+    if (this.pingResponder !== undefined) return this.pingResponder()
     return Date.now()
   }
 

@@ -71,6 +71,11 @@ export interface RelayDaemon {
   /** Fires when the control socket goes away. */
   onDisconnect(listener: (info: TransportCloseInfo) => void): () => void
   readonly connected: boolean
+  /**
+   * Consecutive control-socket reconnect attempts since the last successful
+   * sync. Optional so minimal test doubles stay valid; diagnostic only.
+   */
+  readonly reconnectAttempt?: number
   close(): Promise<void>
 }
 

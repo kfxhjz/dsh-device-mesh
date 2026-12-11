@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- An occasional remote-control drop no longer needs a DSH restart to recover.
+  The controller now closes a session that misses three consecutive application
+  heartbeats (a wedged multiplexer never emits a transport close), a
+  supervision sweep on every heartbeat tick reconnects a paired device that ends
+  up with no session, no attempt and no retry timer, and a session that dies
+  within seconds no longer resets the reconnect backoff, so a flapping relay
+  does not turn into a one-second reconnect storm. `session.closed` audit
+  entries now carry the carrier close code that ended the session, and the
+  relay daemon re-registers a control socket the relay never syncs or whose
+  data routes repeatedly fail to attach.
+- Follow-ups to that recovery: relay close reasons are redacted before they
+  reach a log (the relay knows the bearer `serverId`), and a relay that keeps
+  advertising an unattachable data route escalates the control reconnect delay
+  instead of re-registering at the floor forever. A denied or timed-out
+  re-pairing of an already-paired device restores the previous record but
+  leaves it offline until the user connects explicitly or pairs again (a DSH
+  restart also auto-connects paired devices), instead of the supervision sweep
+  retrying it. A heartbeat-forced close is finalized through the normal session
+  close path before the sweep runs, so it is audited (`heartbeat-timeout`) and a
+  pending first contact still rolls back; a single missed heartbeat stays
+  advisory. The terminal-cleanup guard expires after 30 s so a stuck cleanup
+  cannot disable recovery, a watchdog close drops the stale carrier close code,
+  and diagnostics timestamp the last real carrier close.
+- The portal no longer drops the first frame the local DSH sends right after a
+  WebSocket handshake. The daemon side attached its `message` listener several
+  microtasks after `open`; when the first frame arrived in the same read as the
+  101 response, `ws` emitted it before the listener existed. The socket is now
+  paused on `open` and resumed once the listeners are in place.
+
 ## 0.1.9 - 2026-11-25
 
 ### Fixed

@@ -106,6 +106,15 @@ dsh-mesh://pair?d=<base64url(UTF-8 JSON)>
 - A pending first-contact request is denied when its controller session closes
   before the local user decides. The controller waits up to the daemon's request
   TTL plus 30 s, so it never rolls back while the daemon can still approve.
+- A denied or timed-out first-contact pairing is terminal for that attempt. If
+  it re-paired a device that was already paired, the previous record is
+  restored, but the device is left offline and is not retried by the controller
+  supervision sweep; the user must connect explicitly or start a new pairing (a
+  DSH restart also auto-connects paired devices, as on every start).
+  Session closes are audited with the carrier close code (`disconnected:<code>`,
+  `inbound:<code>`) or with the watchdog cause (`heartbeat-timeout`); handshake
+  failures are audited as `auth.failed` with a stable error code, so a later
+  drop is diagnosable without guessing.
 
 ## 4. Transport
 ### 4.1 WebSocket carrier
@@ -148,12 +157,22 @@ direct; the relay never parses them.
 - Transports send WebSocket pings every 20 s (direct) or 10 s (relay); a socket
   with no inbound traffic for a full interval is terminated.
 - While a controller session is open, the broker sends an application heartbeat
-  every 30 s. A missed `ping` is advisory (logged only): the transport close event
-  is the authoritative liveness signal, and the per-carrier WebSocket heartbeat
-  (20 s direct / 10 s relay) already terminates a dead socket.
-- Reconnect backoff is exponential, 1 s to 30 s. A user disconnect does not
-  reconnect. Portal requests fail with `502` while the session is down; the portal
-  stays open and shows reconnect state.
+  every 30 s (default). A single missed `ping` is advisory (logged only): the
+  transport close event is the authoritative liveness signal, and the per-carrier
+  WebSocket heartbeat (20 s direct / 10 s relay) already terminates a dead
+  socket. Three consecutive misses close the session and reconnect, so a wedged
+  multiplexer that never emits a close cannot strand the device until the DSH
+  process restarts.
+- The same heartbeat tick supervises the controller role: a paired device with no
+  open session, no in-flight attempt and no retry timer is reconnected. This is
+  a safety net for a lost close hook or a cancelled generation, not the normal
+  path, and it never runs for a device the user disconnected manually.
+- Reconnect backoff is exponential, 1 s to 30 s. The counter is reset by a
+  session that answers a heartbeat, not by the mere fact of adopting one, so a
+  link that connects and dies within seconds keeps escalating instead of
+  retrying once per second. A user disconnect does not reconnect. Portal
+  requests fail with `502` while the session is down; the portal stays open and
+  shows reconnect state.
 
 ## 5. Secure channel
 ### 5.1 Noise NK handshake
@@ -477,6 +496,17 @@ The Mesh reuses paseo-relay **routing only**; the relay sees an opaque stream.
   JSON (`sync`, `connected`, `disconnected`, `ping`/`pong`); Mesh frames never
   traverse it. The relay's hygiene prefilter only inspects frames starting with
   `{`, so `0x01`/`0x02` Mesh frames are ignored.
+- A control socket the relay accepts but never syncs within 15 s (default) is
+  dropped and re-established: without `sync` the relay offers no data route, so controllers
+  could never connect. When one route repeatedly fails to attach while no data
+  socket is working (a stale relay-side registration), the daemon re-registers
+  the control socket instead of waiting for a `sync` that may never come, and
+  the `sync` of that re-registration does not reset the reconnect backoff, so a
+  relay that stays unattachable is retried with a growing delay rather than at
+  the 1 s floor. Relay-provided close reasons are redacted with the `serverId`
+  before they can reach a log or a disconnect listener (v2 and v1). Session
+  closes audit only the numeric carrier close code; the relay control socket
+  itself is audited only as `relay.connected` / `relay.disconnected`.
 - v1 fallback: daemon `role=server&v=1`, controller `role=client&v=1`; one
   `serverId` serves one client and a new same-role socket replaces the old one
   with `1008`. The shipped broker starts the v2 daemon only; a controller still
