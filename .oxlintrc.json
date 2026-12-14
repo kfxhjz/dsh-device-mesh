@@ -24,7 +24,8 @@
     ".test/**",
     ".pnpm-store/**",
     "**/*.js",
-    "**/*.mjs"
+    "**/*.mjs",
+    "**/*.d.ts"
   ],
   "rules": {
     "no-var": "error",

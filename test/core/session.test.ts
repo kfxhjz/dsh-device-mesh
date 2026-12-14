@@ -617,8 +617,8 @@ test('concurrent stream limit rejects with mesh/busy', async () => {
   try {
     const first = await pair.sessionA.ws({ path: '/a', headers: {} })
     const second = await pair.sessionA.ws({ path: '/b', headers: {} })
-    void first
-    void second
+    assert.ok(first)
+    assert.ok(second)
     await assert.rejects(pair.sessionA.ws({ path: '/c', headers: {} }), (error: unknown) => {
       return error instanceof MeshRpcError && error.code === 'mesh/busy'
     })
