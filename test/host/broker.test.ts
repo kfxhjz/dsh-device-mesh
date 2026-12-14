@@ -200,10 +200,7 @@ async function makeBroker(options: {
       urls: [`ws://127.0.0.1:${String(startOptions.port === 0 ? (options.port ?? 45871) : startOptions.port)}/mesh`],
       close: async () => {},
     }),
-    connectDirect: async (url) => {
-      void url
-      return new FakeTransport('direct')
-    },
+    connectDirect: async () => new FakeTransport('direct'),
     startRelayDaemon: async (): Promise<RelayDaemon> => {
       let connectedFlag = true
       const disconnectListeners: Array<(info: { code?: number; reason?: string; local?: boolean }) => void> = []
