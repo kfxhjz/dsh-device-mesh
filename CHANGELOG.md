@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.1.10 - 2026-12-15
+
 ### Fixed
 
 - An occasional remote-control drop no longer needs a DSH restart to recover.
