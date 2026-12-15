@@ -35,7 +35,7 @@ jobs:
       - name: Verify the tag matches package.json
         run: node scripts/release-notes.mjs --check-tag
       - name: Install the DSH CLI used by the harness
-        run: npm install --global @deepseek-ai/dsh@0.2.2-rc.2
+        run: npm install --global @deepseek-ai/dsh@0.3.0-rc.2
       - name: Ensure Chrome for the browser E2E
         env:
           CHROME_PATH: /usr/bin/google-chrome

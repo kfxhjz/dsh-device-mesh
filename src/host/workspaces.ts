@@ -404,8 +404,9 @@ function archivedIdsOf(registry: unknown): Set<string> {
  * snapshot is `{ header: SessionHeader, revision, ... }` and `SessionHeader`
  * carries `id`/`createdAt`/`cwd` but no title or update time. The title and
  * recency supplied by DSH's own session list come from projections
- * (`sessionProjectionCache`); we read those defensively when composed, and
- * otherwise degrade to createdAt + a readable placeholder title.
+ * (`sessionProjections.getProjectionsFromCache`); we read those defensively
+ * when composed, and otherwise degrade to createdAt + a readable placeholder
+ * title.
  */
 interface PersistedSessionFacts {
   readonly createdAt?: string
@@ -422,30 +423,41 @@ function persistedHeaderOf(item: unknown): Record<string, unknown> | undefined {
   return item
 }
 
-/** Read projection-cache title/metadata without letting cache faults escape. */
+/**
+ * Read persisted projection title/metadata without letting cache faults escape.
+ *
+ * DSH 0.3 reads stored projection rows through
+ * `ctx.sessionProjections.getProjectionsFromCache(header, keys, options)`;
+ * the older `sessionProjectionCache.cachedSnapshot` / `cachedPredecessorTitle`
+ * facades are gone. The current-format read supplies `title` and
+ * `sessionListMetadata`; when the stored record is from a lower Session format
+ * only `title` is trusted across the format edge.
+ */
 function projectionFacts(
   header: Record<string, unknown>,
-  cachedSnapshot: ((...args: unknown[]) => unknown) | undefined,
-  cachedPredecessorTitle: ((...args: unknown[]) => unknown) | undefined,
+  getProjectionsFromCache: ((...args: unknown[]) => unknown) | undefined,
 ): { readonly title?: string; readonly updatedAt?: string } {
+  if (getProjectionsFromCache === undefined) return {}
   let title: string | undefined
   let updatedAt: string | undefined
-  if (cachedSnapshot !== undefined) {
-    try {
-      const block: unknown = cachedSnapshot(header)
-      if (isRecord(block) && isRecord(block.values)) {
-        const values = block.values
-        title = stringOrUndefined(values.title)
-        const metadata = values.sessionListMetadata
-        if (isRecord(metadata)) updatedAt = isoFromTimestamp(metadata.lastPromptAt)
-      }
-    } catch {
-      // Projection cache is an optimization; persistence facts still work without it.
+  try {
+    const block: unknown = getProjectionsFromCache(header, ['title', 'sessionListMetadata'])
+    if (isRecord(block) && isRecord(block.values)) {
+      const values = block.values
+      title = stringOrUndefined(values.title)
+      const metadata = values.sessionListMetadata
+      if (isRecord(metadata)) updatedAt = isoFromTimestamp(metadata.lastPromptAt)
     }
+  } catch {
+    // Projection cache is an optimization; persistence facts still work without it.
   }
-  if (title === undefined && cachedPredecessorTitle !== undefined) {
+  if (title === undefined) {
     try {
-      const block: unknown = cachedPredecessorTitle(header)
+      const block: unknown = getProjectionsFromCache(
+        header,
+        ['title'],
+        { acceptLowerFormatVersion: true },
+      )
       if (isRecord(block) && isRecord(block.values)) {
         title = stringOrUndefined(block.values.title)
       }
@@ -701,11 +713,10 @@ export class WorkspaceProvider {
       }
     }
 
-    // Resolve the projection cache once; a lookup per persisted session would
+    // Resolve the projection read once; a lookup per persisted session would
     // dominate a large listing.
-    const projectionCache = this.service('sessionProjectionCache')
-    const cachedSnapshot = serviceMethod(projectionCache, 'cachedSnapshot')
-    const cachedPredecessorTitle = serviceMethod(projectionCache, 'cachedPredecessorTitle')
+    const projections = this.service('sessionProjections')
+    const getProjectionsFromCache = serviceMethod(projections, 'getProjectionsFromCache')
 
     // Persisted snapshots cover sessions that exist on disk but are not live
     // (e.g. closed tabs). Real DSH `list()` returns
@@ -725,7 +736,7 @@ export class WorkspaceProvider {
             persistedById.set(id, persistedFactsOf(
               header,
               isRecord(item) ? item : undefined,
-              projectionFacts(header, cachedSnapshot, cachedPredecessorTitle),
+              projectionFacts(header, getProjectionsFromCache),
             ))
           }
         }

@@ -92,9 +92,9 @@ function baseServices(overrides: Record<string, unknown> = {}): Record<string, u
     sessionPersistence: {
       list: async () => [persistedSnapshot('session-persisted', 1_700_000_050_000)],
     },
-    // The title/recency of cold sessions comes from DSH's projection cache.
-    sessionProjectionCache: {
-      cachedSnapshot: (header: { readonly id?: string }) => header.id === 'session-persisted'
+    // The title/recency of cold sessions comes from DSH's stored projections.
+    sessionProjections: {
+      getProjectionsFromCache: (header: { readonly id?: string }) => header.id === 'session-persisted'
         ? {
           asOfSeq: 2,
           values: {
@@ -145,7 +145,7 @@ describe('workspaces: mapping', () => {
       sessions: { list: () => [] },
       sessionTitle: {},
       agents: {},
-      sessionProjectionCache: {},
+      sessionProjections: {},
       sessionPersistence: {
         list: async () => [
           persistedSnapshot('session-nested', 1_700_000_010_000),
@@ -172,8 +172,8 @@ describe('workspaces: mapping', () => {
       sessionPersistence: {
         list: async () => [persistedSnapshot('session-1', 1_600_000_000_000, { title: 'Stale persisted title' })],
       },
-      sessionProjectionCache: {
-        cachedSnapshot: () => ({ asOfSeq: 1, values: { title: 'Stale cached title' } }),
+      sessionProjections: {
+        getProjectionsFromCache: () => ({ asOfSeq: 1, values: { title: 'Stale cached title' } }),
       },
     })
     const result = await makeProvider(services).list()
@@ -191,12 +191,43 @@ describe('workspaces: mapping', () => {
       sessions: { list: () => [] },
       sessionTitle: {},
       agents: {},
-      sessionProjectionCache: {},
+      sessionProjections: {},
     })
     const result = await makeProvider(services).list()
     const session = result.workspaces[0]?.sessions[0]
     assert.equal(session?.updatedAt, new Date(1_700_000_050_000).toISOString())
     assert.equal(session?.title, 'Session persisted')
+  })
+
+  it('reads a lower-format stored title when the current-format cache read is empty', async () => {
+    const calls: Array<{ keys?: unknown; options?: unknown }> = []
+    const services = baseServices({
+      workspaceRegistry: {
+        list: () => [{ id: 'ws', title: 'W', path: '/w', sessionIds: ['session-persisted'] }],
+      },
+      sessions: { list: () => [] },
+      sessionTitle: {},
+      agents: {},
+      sessionProjections: {
+        getProjectionsFromCache: (
+          _header: unknown,
+          keys?: unknown,
+          options?: { readonly acceptLowerFormatVersion?: boolean },
+        ) => {
+          calls.push({ keys, options })
+          return options?.acceptLowerFormatVersion === true
+            ? { asOfSeq: 1, values: { title: 'Legacy persisted title' } }
+            : undefined
+        },
+      },
+    })
+    const result = await makeProvider(services).list()
+    const session = result.workspaces[0]?.sessions[0]
+    assert.equal(session?.title, 'Legacy persisted title')
+    assert.deepEqual(calls, [
+      { keys: ['title', 'sessionListMetadata'], options: undefined },
+      { keys: ['title'], options: { acceptLowerFormatVersion: true } },
+    ])
   })
 
   it('exposes awaitingUser from the live agent status/flag when present', async () => {
@@ -316,8 +347,8 @@ describe('workspaces: real service contract and degradation', () => {
           throw new Error('persistence unavailable')
         },
       },
-      sessionProjectionCache: {
-        cachedSnapshot: () => {
+      sessionProjections: {
+        getProjectionsFromCache: () => {
           throw new Error('cache unavailable')
         },
       },
@@ -351,7 +382,7 @@ describe('workspaces: real service contract and degradation', () => {
       sessions: { list: () => [] },
       sessionTitle: {},
       agents: {},
-      sessionProjectionCache: {},
+      sessionProjections: {},
       sessionPersistence: {
         list: async () => [
           null,

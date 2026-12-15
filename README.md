@@ -4,7 +4,7 @@
 [![npm](https://img.shields.io/npm/v/dsh-device-mesh)](https://www.npmjs.com/package/dsh-device-mesh)
 [![Release](https://img.shields.io/github/v/release/kfxhjz/dsh-device-mesh)](https://github.com/kfxhjz/dsh-device-mesh/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kfxhjz/dsh-device-mesh/blob/main/LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.2-4D6BFE)](https://github.com/kfxhjz/dsh-device-mesh#requirements)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.2-4D6BFE)](https://github.com/kfxhjz/dsh-device-mesh#requirements)
 
 [简体中文](https://github.com/kfxhjz/dsh-device-mesh/blob/main/README.zh.md) | English
 
@@ -13,7 +13,7 @@ one-time pairing, any paired device can open another device's full DSH Web UI �
 conversations, approvals, terminal, files and settings — as if you were sitting
 in front of it.
 
-> Status: developer preview (`v0.1.10`), targeting DSH `0.2.2-rc.2`.
+> Status: developer preview (`v0.1.10`), targeting DSH `0.3.0-rc.2`.
 > Design and security model: [docs/DESIGN.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/DESIGN.md).
 > Wire protocol: [docs/PROTOCOL.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/PROTOCOL.md).
 
@@ -147,10 +147,10 @@ Device A (daemon)                              Device B (controller)
 
 ## Requirements
 
-- **DSH** `>=0.2.2-rc.1 <0.3.0` (declared in `package.json` → `engines.dsh`);
-  CI and the release gate are pinned to `0.2.2-rc.2`. Incompatible DSH versions
+- **DSH** `>=0.3.0-rc.2 <0.4.0` (declared in `package.json` → `engines.dsh`);
+  CI and the release gate are pinned to `0.3.0-rc.2`. Incompatible DSH versions
   are rejected instead of silently degrading.
-- **Node.js** `>=24.9.0` to build the plugin and to run server installs. The
+- **Node.js** `^24.22.3 || >=26.13.1` to build the plugin and to run server installs. The
   desktop app ships its own runtime.
 - **npm** (the build uses only the dependencies in `package.json`).
 - **pnpm** for `dsh plugin add`/`remove`: the DSH CLI forwards those commands to
@@ -524,7 +524,7 @@ baseline modules must stay external.
 - **No file, clipboard or screen streaming.** No multi-hop/cascading, and no
   native Paseo protocol interop — only paseo-relay's routing is reused.
 - **Version coupling.** DSH slot and service contracts can change between
-  versions. The plugin is tested against `0.2.2-rc.2` and fails closed on an
+  versions. The plugin is tested against `0.3.0-rc.2` and fails closed on an
   incompatible protocol version.
 - **Windows** is not in the tested matrix.
 

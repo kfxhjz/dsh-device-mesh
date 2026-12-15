@@ -600,7 +600,7 @@ protocol and may change with the deployed relay version.
 - After authentication the controller requires `info.protocol === 1`, otherwise
   it closes and reports `mesh/version-mismatch`.
 - Paseo's native protocol is **not** compatible; only relay routing is shared.
-- DSH compatibility is declared by `engines.dsh` (`>=0.2.2-rc.1 <0.3.0` at the
+- DSH compatibility is declared by `engines.dsh` (`>=0.3.0-rc.2 <0.4.0` at the
   MVP); the DSH loader skips the plugin on unsupported versions, never degrading.
 - The plugin version is independent of the wire version; upgrades keep identity
   and peer records, and only an incompatible wire change needs re-pairing.

@@ -40,7 +40,7 @@ body:
     attributes:
       label: DSH version
       description: The DeepSeek Harness version you run today.
-      placeholder: "e.g. 0.2.2-rc.2"
+      placeholder: "e.g. 0.3.0-rc.2"
     validations:
       required: true
 

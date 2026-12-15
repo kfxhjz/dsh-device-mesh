@@ -9,6 +9,14 @@
 
 ## Unreleased
 
+### 变更（Changed）
+
+- 支持 DSH `0.3.0-rc.2`。bundle 现在要求 DSH `>=0.3.0-rc.2 <0.4.0` 与
+  Node.js `^24.22.3 || >=26.13.1`，CI 与发布门禁固定使用 DSH `0.3.0-rc.2`。
+- 冷 Session 的标题与最近活动时间改为通过
+  `ctx.sessionProjections.getProjectionsFromCache(header, keys, options)` 读取，
+  并在格式版本较低时回退读取 `title`，替代 DSH 0.3 移除的投影缓存读取门面。
+
 ## 0.1.10 - 2026-12-15
 
 ### 修复（Fixed）

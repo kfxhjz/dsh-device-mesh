@@ -3,12 +3,12 @@
 [简体中文](RELEASE.zh.md) | English
 
 This document is the release gate for `dsh-device-mesh`. It assumes DSH
-`0.2.2-rc.2` and plugin `0.1.x` (developer preview). Do not tag a release while
+`0.3.0-rc.2` and plugin `0.1.x` (developer preview). Do not tag a release while
 any item below is unchecked.
 
 ## 1. Automated gate
 
-Run from a clean checkout with `node >= 24.9`:
+Run from a clean checkout with Node.js `^24.22.3 || >=26.13.1`:
 
 ```sh
 npm ci

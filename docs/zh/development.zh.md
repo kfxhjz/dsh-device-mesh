@@ -1,7 +1,7 @@
 # 开发与维护指南
 [English](../development.md) | 简体中文
 
-状态：适用于插件 `0.1.10`，面向 DSH `0.2.2-rc.2`。本指南面向构建、扩展、评审或发布该插件的人，涵盖仓库布局、DSH 打包与 client bundle 契约、本地开发回路、host 与 UI 集成接缝、测试、调试与发布。
+状态：适用于插件 `0.1.10`，面向 DSH `0.3.0-rc.2`。本指南面向构建、扩展、评审或发布该插件的人，涵盖仓库布局、DSH 打包与 client bundle 契约、本地开发回路、host 与 UI 集成接缝、测试、调试与发布。
 
 线路契约以[协议文档](PROTOCOL.zh.md)为规范；架构、安全理由与路线图见[设计文档](DESIGN.zh.md)。本指南说明如何在这份代码上工作，并链接到那些文档，而不是复述它们。
 
@@ -20,9 +20,9 @@
 
 ## 1. 范围与版本基线
 
-- **DSH 基线：** `0.2.2-rc.2`；`package.json` 声明
-  `"engines": { "dsh": ">=0.2.2-rc.1 <0.3.0", "node": ">=24.9.0" }`。
-- **Node：** 构建和运行 `dsh web` 需要 24.9+；桌面应用自带运行时，因此这主要影响
+- **DSH 基线：** `0.3.0-rc.2`；`package.json` 声明
+  `"engines": { "dsh": ">=0.3.0-rc.2 <0.4.0", "node": "^24.22.3 || >=26.13.1" }`。
+- **Node：** 构建和运行 `dsh web` 需要 24.22.3+（24.x）或 26.13.1+；桌面应用自带运行时，因此这主要影响
   开发与 CI。
 - **pnpm：** `dsh plugin add`/`remove` 会转发给 pnpm。桌面版自带的 CLI 仍需要
   `PATH` 上有 pnpm；CI 会安装 pnpm 11。
@@ -79,7 +79,7 @@ npm 元数据。
 | `exports["./client"]` | `./client.js` | 只要声明了 `dsh.client` 就必须提供；缺失会在组装阶段拒绝该包。 |
 | `dsh.bundle.patch` | `./cordis.patch.yml` | 声明该包是一个 bundle，并指定它的 profile 层。 |
 | `dsh.client.platform` | `"web"` | DSH 消费的唯一浏览器平台。 |
-| `engines.dsh` | `>=0.2.2-rc.1 <0.3.0` | Loader 准入范围。 |
+| `engines.dsh` | `>=0.3.0-rc.2 <0.4.0` | Loader 准入范围。 |
 | `files` | `index.js`、`client.js`、`lib/`、`cordis.patch.yml`、`locale/`、`icon.svg`、`README.md`、`LICENSE` | `npm pack` 发布的内容。`README.zh.md` 未列出，但 npm 总会自动纳入，因此 tarball 为 11 个文件。 |
 
 `cordis.patch.yml` 只插入一行 bare-package Loader row：
@@ -369,7 +369,7 @@ CI 在 Ubuntu、macOS 上以 Node.js 24 和 26 运行 `npm ci`、`npm run build`
 `npm run lint`、`npm test`，并把同一套单元门禁在 Windows/Node 24 上作为独立 job 运行（Windows
 单独失败不会阻塞 E2E）。覆盖率在 Ubuntu 上同时覆盖 Node 24（已加载文件回退门槛）与 Node 26
 （完整 include-all 门槛）。两个 E2E job 与发布门禁都使用 Node 26；`npm run test:e2e` 以全局安装的
-DSH `0.2.2-rc.2` 和 `DSH_CLI=dsh` 运行。另有独立的 `e2e-relay` job 会构建固定版本的 paseo-relay
+DSH `0.3.0-rc.2` 和 `DSH_CLI=dsh` 运行。另有独立的 `e2e-relay` job 会构建固定版本的 paseo-relay
 `v0.1.2` 二进制，并针对它运行 `test/transport/relay-e2e.test.ts` 与 `test/e2e/relay.test.ts`。
 夜间定时任务会完整重跑一次 CI，并额外运行 soak 套件。
 

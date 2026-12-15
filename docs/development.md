@@ -1,7 +1,7 @@
 # Development and Maintenance Guide
 [简体中文](zh/development.zh.md) | English
 
-Status: applies to plugin `0.1.10` against DSH `0.2.2-rc.2`. This guide is for people who build, extend, review
+Status: applies to plugin `0.1.10` against DSH `0.3.0-rc.2`. This guide is for people who build, extend, review
 or release the plugin. It covers the repository layout, DSH packaging and client-bundle contracts, the local
 loop, host and UI integration seams, testing, debugging and releases.
 
@@ -24,9 +24,9 @@ restating them.
 
 ## 1. Scope and version baseline
 
-- **DSH baseline:** `0.2.2-rc.2`; `package.json` declares
-  `"engines": { "dsh": ">=0.2.2-rc.1 <0.3.0", "node": ">=24.9.0" }`.
-- **Node:** 24.9+ to build and run `dsh web`; the desktop app ships its own
+- **DSH baseline:** `0.3.0-rc.2`; `package.json` declares
+  `"engines": { "dsh": ">=0.3.0-rc.2 <0.4.0", "node": "^24.22.3 || >=26.13.1" }`.
+- **Node:** 24.22.3+ (24.x) or 26.13.1+ to build and run `dsh web`; the desktop app ships its own
   runtime, so this matters mainly for development and CI.
 - **pnpm:** `dsh plugin add`/`remove` forwards to pnpm. The desktop app's bundled
   CLI still needs pnpm on `PATH`; CI installs pnpm 11.
@@ -84,7 +84,7 @@ npm metadata.
 | `exports["./client"]` | `./client.js` | Required whenever `dsh.client` is declared; missing it rejects the package at composition time. |
 | `dsh.bundle.patch` | `./cordis.patch.yml` | Declares the package as a bundle and names its profile layer. |
 | `dsh.client.platform` | `"web"` | The only browser platform DSH consumes. |
-| `engines.dsh` | `>=0.2.2-rc.1 <0.3.0` | Loader admission range. |
+| `engines.dsh` | `>=0.3.0-rc.2 <0.4.0` | Loader admission range. |
 | `files` | `index.js`, `client.js`, `lib/`, `cordis.patch.yml`, `locale/`, `icon.svg`, `README.md`, `LICENSE` | What `npm pack` publishes. `README.zh.md` is not listed but npm always includes it, so the tarball has 11 files. |
 
 `cordis.patch.yml` inserts one bare-package Loader row:
@@ -386,7 +386,7 @@ CI runs `npm ci`, `npm run build`, `npm run typecheck`, `npm run lint` and `npm 
 for Node.js 24 and 26, and the same unit gate on Windows for Node.js 24 in a separate job (a Windows-only
 failure does not gate the E2E jobs). Coverage runs on Ubuntu for both Node versions: the full include-all gate
 on Node 26 and the loaded-file fallback on Node 24. Both E2E jobs and the release gate run on Node 26;
-`npm run test:e2e` uses `DSH_CLI=dsh` with DSH `0.2.2-rc.2` installed globally. A separate `e2e-relay` job
+`npm run test:e2e` uses `DSH_CLI=dsh` with DSH `0.3.0-rc.2` installed globally. A separate `e2e-relay` job
 builds the pinned paseo-relay `v0.1.2` binary and runs `test/transport/relay-e2e.test.ts` plus
 `test/e2e/relay.test.ts` against it. The nightly schedule repeats the full run and also executes the soak suite.
 

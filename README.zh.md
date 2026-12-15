@@ -4,13 +4,13 @@
 [![npm](https://img.shields.io/npm/v/dsh-device-mesh)](https://www.npmjs.com/package/dsh-device-mesh)
 [![Release](https://img.shields.io/github/v/release/kfxhjz/dsh-device-mesh)](https://github.com/kfxhjz/dsh-device-mesh/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kfxhjz/dsh-device-mesh/blob/main/LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-0.2.2--rc.2-4D6BFE)](https://github.com/kfxhjz/dsh-device-mesh#requirements)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.2-4D6BFE)](https://github.com/kfxhjz/dsh-device-mesh#requirements)
 
 [English](https://github.com/kfxhjz/dsh-device-mesh/blob/main/README.md) | 简体中文
 
 把多台 **DeepSeek Harness (DSH)** 设备配成一个设备网格。配对一次之后，任意一台已配对设备都可以打开另一台设备的完整 DSH Web UI——对话、审批、终端、文件和设置——就像坐在那台机器前一样。
 
-> 状态：开发者预览（`v0.1.10`），面向 DSH `0.2.2-rc.2`。
+> 状态：开发者预览（`v0.1.10`），面向 DSH `0.3.0-rc.2`。
 > 架构与安全模型：[docs/zh/DESIGN.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/DESIGN.zh.md)。
 > 线上协议：[docs/zh/PROTOCOL.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/PROTOCOL.zh.md)。
 
@@ -95,8 +95,8 @@ Device A (daemon)                              Device B (controller)
 
 ## 环境要求
 
-- **DSH** `>=0.2.2-rc.1 <0.3.0`（在 `package.json` 的 `engines.dsh` 中声明）；CI 与发布门禁固定在 `0.2.2-rc.2`。不兼容的 DSH 版本会被拒绝，而不是静默降级。
-- **Node.js** `>=24.9.0`，用于构建插件和运行服务端安装。桌面版自带运行时。
+- **DSH** `>=0.3.0-rc.2 <0.4.0`（在 `package.json` 的 `engines.dsh` 中声明）；CI 与发布门禁固定在 `0.3.0-rc.2`。不兼容的 DSH 版本会被拒绝，而不是静默降级。
+- **Node.js** `^24.22.3 || >=26.13.1`，用于构建插件和运行服务端安装。桌面版自带运行时。
 - **npm**（构建只使用 `package.json` 中声明的依赖）。
 - **pnpm**，用于 `dsh plugin add`/`remove`：DSH CLI 会把这两个命令转发给 pnpm，所以
   桌面版自带的 CLI 仍然需要 `PATH` 上有可用的 pnpm。CI 会安装 pnpm 11，pnpm 主版本
@@ -340,7 +340,7 @@ test/         单元、传输与端到端测试
 - **原生 RPC 控制是第二阶段。** 在本地 UI 内直接驱动远端会话（列会话、发 prompt、处理审批、attach 终端）已有设计但尚未实现。见 [docs/zh/development.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/development.zh.md) 与 [ADR 0001](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/adr/0001-remote-control-in-dsh.zh.md)。
 - **未验证的 UI 路径。** 桌面 Electron 中「新窗口打开 portal / 右侧栏打开」需要安装后人工目视确认。真机摄像头扫码尚未测试；目前没有移动端（Android / iOS / 鸿蒙）构建。
 - **不做文件、剪贴板或屏幕串流。** 不做多跳/级联，也不与 Paseo 原生协议互通——只复用 paseo-relay 的路由。
-- **版本耦合。** DSH 的 slot 与服务契约可能随版本变化。插件以 `0.2.2-rc.2` 为基线测试，遇到不兼容的协议版本会失败关闭。
+- **版本耦合。** DSH 的 slot 与服务契约可能随版本变化。插件以 `0.3.0-rc.2` 为基线测试，遇到不兼容的协议版本会失败关闭。
 - **Windows** 不在测试矩阵内。
 
 ## 文档

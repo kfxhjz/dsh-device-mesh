@@ -534,7 +534,7 @@ paseo-relay v0.1.2 协议，可能随部署的 relay 版本变化。
 - 认证后 controller 要求 `info.protocol === 1`，否则关闭并报告
   `mesh/version-mismatch`。
 - 与 Paseo 原生协议 **不兼容**，只共享 relay 路由层。
-- DSH 兼容范围由 `engines.dsh` 声明（MVP 为 `>=0.2.2-rc.1 <0.3.0`）；不支持的
+- DSH 兼容范围由 `engines.dsh` 声明（MVP 为 `>=0.3.0-rc.2 <0.4.0`）；不支持的
   版本由 DSH loader 跳过，而不是静默降级。
 - 插件版本与线路版本独立；升级保留设备身份与配对记录，只有不兼容的线路变更才需要
   重新配对。

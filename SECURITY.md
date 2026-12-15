@@ -13,7 +13,7 @@ release; older `0.1.x` builds and unreleased commits are not supported.
 | Older `0.1.x` releases | ❌ |
 | Unreleased branches / forks | ❌ |
 
-The plugin targets DSH `>=0.2.2-rc.1 <0.3.0`. A DSH version outside that range is
+The plugin targets DSH `>=0.3.0-rc.2 <0.4.0`. A DSH version outside that range is
 rejected at load time rather than run with an unknown security contract.
 
 ## Security review status
@@ -246,7 +246,7 @@ reasonable window (typically 90 days) before public disclosure.
 
 ### Updates
 
-- [ ] Track the supported DSH line (`>=0.2.2-rc.1 <0.3.0`) and upgrade the
+- [ ] Track the supported DSH line (`>=0.3.0-rc.2 <0.4.0`) and upgrade the
       plugin and DSH together.
 - [ ] Treat a protocol-version mismatch as a fail-closed condition and re-pair
       rather than forcing compatibility.

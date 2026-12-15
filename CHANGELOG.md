@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Changed
+
+- Support DSH `0.3.0-rc.2`. The bundle now requires DSH
+  `>=0.3.0-rc.2 <0.4.0` and Node.js `^24.22.3 || >=26.13.1`, and CI/release
+  pin DSH `0.3.0-rc.2`.
+- Cold Session titles and recency now come from
+  `ctx.sessionProjections.getProjectionsFromCache(header, keys, options)`, with
+  the lower-format `title` fallback, replacing the projection-cache read facades
+  removed in DSH 0.3.
+
 ## 0.1.10 - 2026-12-15
 
 ### Fixed

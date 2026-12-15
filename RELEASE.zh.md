@@ -2,12 +2,12 @@
 
 [English](RELEASE.md) | 简体中文
 
-本文是 `dsh-device-mesh` 的发布门槛，基线 DSH `0.2.2-rc.2`、插件 `0.1.x`
+本文是 `dsh-device-mesh` 的发布门槛，基线 DSH `0.3.0-rc.2`、插件 `0.1.x`
 （开发者预览）。以下任一项未完成，不应打 tag。
 
 ## 1. 自动化门槛
 
-在干净 checkout、`node >= 24.9` 下运行：
+在干净 checkout、Node.js `^24.22.3 || >=26.13.1` 下运行：
 
 ```sh
 npm ci
