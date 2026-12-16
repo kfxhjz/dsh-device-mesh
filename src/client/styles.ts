@@ -703,6 +703,12 @@ textarea.dm-input { resize: vertical; min-height: 72px; }
 .dm-remote-mode [class*="_headerActions"] {
   display: none !important;
 }
+/* When the remote pane shows the native workspace browser, the controller
+   mirror and its search/header step aside so only one workspace list is shown. */
+.dm-remote-pane-open [data-sidebar-workspace-header],
+.dm-remote-pane-open [class*="_sectionHeader"] {
+  display: none !important;
+}
 .dm-remote-workspaces {
   display: flex;
   flex: 1 1 auto;

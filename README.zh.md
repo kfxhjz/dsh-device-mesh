@@ -10,7 +10,7 @@
 
 把多台 **DeepSeek Harness (DSH)** 设备配成一个设备网格。配对一次之后，任意一台已配对设备都可以打开另一台设备的完整 DSH Web UI——对话、审批、终端、文件和设置——就像坐在那台机器前一样。
 
-> 状态：开发者预览（`v0.1.11`），面向 DSH `0.3.0-rc.2`。
+> 状态：开发者预览（`v0.1.12`），面向 DSH `0.3.0-rc.2`。
 > 架构与安全模型：[docs/zh/DESIGN.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/DESIGN.zh.md)。
 > 线上协议：[docs/zh/PROTOCOL.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/PROTOCOL.zh.md)。
 
@@ -240,7 +240,7 @@ dsh plugin --profile <profile> add "$PWD"
 
 ### 打开远程控制
 
-- **远程设备 → 已配对设备 → 打开远程控制**会打开被控端完整的 DSH Web UI。Web 版在本地中间栏上方以 iframe 呈现（由回环 portal `http://127.0.0.1:<随机端口>/` 提供），本地左栏仍可使用，浏览器不持有远端凭据；桌面版同样是中间栏 iframe，portal cookie 使用 `SameSite=None; Secure`，由同源 bootstrap 页面完成跨站 cookie 获取。被控端保留自己的原生侧栏，所以可以直接在面板里添加工作区、打开设置；只有本插件重复的主机切换器与工作区镜像在嵌入时隐藏。
+- **远程设备 → 已配对设备 → 打开远程控制**会打开被控端完整的 DSH Web UI。Web 版在本地中间栏上方以 iframe 呈现（由回环 portal `http://127.0.0.1:<随机端口>/` 提供），本地左栏仍可使用，浏览器不持有远端凭据；桌面版同样是中间栏 iframe，portal cookie 使用 `SameSite=None; Secure`，由同源 bootstrap 页面完成跨站 cookie 获取。被控端保留自己的原生侧栏，所以可以直接在面板里添加工作区、打开设置；只有本插件重复的主机切换器与工作区镜像在嵌入时隐藏。远程面板正在显示当前主机时，控制端左栏的远程工作区镜像也会隐藏，避免同时出现两份工作区列表；关闭面板后镜像恢复。
 - **左栏「工作区」上方的 host 切换器**会镜像所选被控端的工作区和会话，并带**远程**徽标；点开任意一项会启动同一个 portal。列表最多包含 100 个工作区、200 个会话，超出时会显示截断提示。
 - portal 是对被控端的 owner 级控制。任何能访问该浏览器标签页的人都能操作远端 DSH。用完请关闭标签页；portal 默认在空闲 30 分钟后关闭。
 

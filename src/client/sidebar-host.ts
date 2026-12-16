@@ -12,7 +12,7 @@
  */
 import { getMeshSnapshot, meshApi, refreshMeshState, subscribeMesh } from './api.js'
 import { remoteRefreshDue } from './remote-status.js'
-import { hideRemotePane, remotePaneDevice, remotePaneSession } from './remote-pane.js'
+import { REMOTE_PANE_VISIBILITY_EVENT, hideRemotePane, remotePaneDevice, remotePaneSession } from './remote-pane.js'
 import { getSelectedHost, requestAddHost, setSelectedHost, subscribeHost } from './host-store.js'
 import type { MeshDeviceView, WorkspaceSummary } from '../shared/protocol.js'
 import type { RemoteNewSessionRequest, Translate } from './types.js'
@@ -547,7 +547,10 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     if (title !== null) title.textContent = options.t('host.section')
     if (viewButton !== null) {
       const remoteSelected = selected !== 'local'
-      viewButton.hidden = !remoteSelected
+      // While the remote pane is showing this host, the pane's native sidebar
+      // owns the workspace list; the mirror and its view options step aside.
+      const paneShowsSelected = remoteSelected && remotePaneDevice() === selected
+      viewButton.hidden = !remoteSelected || paneShowsSelected
       viewButton.setAttribute('aria-label', options.t('remote.viewOptions'))
       viewButton.setAttribute('title', options.t('remote.viewOptions'))
     }
@@ -1248,6 +1251,12 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       remoteRoot.hidden = true
       return
     }
+    // The embedded pane renders the same host's native workspace browser.
+    // Showing the controller mirror beside it duplicated the whole list.
+    if (remotePaneDevice() === device.deviceId) {
+      remoteRoot.hidden = true
+      return
+    }
     const workspaces = device.remoteWorkspaces
     if (workspaces !== undefined && remoteActiveSession !== null) {
       const active = findRemoteSession(device, remoteActiveSession)
@@ -1283,7 +1292,11 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       remoteMutationPending,
       remoteView,
     ])
-    if (signature === remoteSignature && remoteRoot.childElementCount > 0) return
+    if (signature === remoteSignature && remoteRoot.childElementCount > 0) {
+      // The pane was closed (or switched away) and the mirror is back.
+      remoteRoot.hidden = false
+      return
+    }
     remoteSignature = signature
     const previousHost = remoteRoot.dataset.dmHost
     const scrollTop = remoteRoot.scrollTop
@@ -1395,9 +1408,11 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     // root keeps the sidebar width regardless of which children are visible.
     const wide = nativeRoot.getBoundingClientRect().width > 80
     nativeRoot.classList.toggle('dm-remote-mode', active)
+    const paneOpen = remoteHost !== null && remotePaneDevice() === remoteHost
+    nativeRoot.classList.toggle('dm-remote-pane-open', paneOpen)
     // The sidebar rail is 56px wide; the injected bar/mirror are wide-only.
     if (bar !== null) bar.hidden = !wide
-    if (remoteRoot !== null) remoteRoot.hidden = !active
+    if (remoteRoot !== null) remoteRoot.hidden = !active || paneOpen
     updateRemoteBounds()
   }
 
@@ -1649,6 +1664,8 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   })
   observer.observe(document.body, { childList: true, subtree: true })
   document.addEventListener('click', onClickDocument, true)
+  const onRemotePaneVisibility = (): void => { renderAll() }
+  window.addEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
   const unsubscribeMesh = subscribeMesh(() => { ensure(); renderAll() })
   const unsubscribeHost = subscribeHost(() => { renderAll() })
   const interval = window.setInterval(() => {
@@ -1674,6 +1691,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     observer.disconnect()
     document.removeEventListener('click', onClickDocument, true)
     document.removeEventListener('input', onSearchInput, true)
+    window.removeEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
     remoteRoot?.removeEventListener('wheel', onRemoteWheel)
     unsubscribeMesh()
     unsubscribeHost()

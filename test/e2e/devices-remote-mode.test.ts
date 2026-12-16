@@ -165,6 +165,11 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   const failures: string[] = []
   page.on('pageerror', error => failures.push(`pageerror: ${error.message}`))
   page.on('console', (message) => {
+    // DSH's sidebar-right view can be disposed before its retained Session
+    // reference becomes ready during rapid Session switching. The bundle URL
+    // in the printed stack happens to list device-mesh, but the error is
+    // emitted by DSH itself and does not involve this plugin.
+    if (/^Sidebar Session opening failed: Error: Session reference "[^"]+" is released/u.test(message.text())) return
     if (message.type() === 'error' && /device-mesh|slots|Invalid hook/i.test(message.text())) {
       failures.push(`console: ${message.text()}`)
     }
@@ -242,6 +247,10 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   }, 30_000, () => 'remote pane iframe stayed blank')
   const frameText = (await frame.evaluate(() => document.body.innerText).catch(() => '')).replace(/\s+/gu, ' ')
   assert.ok(!frameText.includes('cross-site request'), `remote pane hit the portal fence: ${frameText.slice(0, 200)}`)
+  // The pane now shows the same host's native workspace browser. The
+  // controller mirror must step aside instead of rendering a second list.
+  assert.equal(await remote.isVisible().catch(() => false), false,
+    'the controller mirror must hide while the remote pane shows the host sidebar')
 
   // The embedded remote shell must keep its native left sidebar: it owns the
   // workspace browser (add workspace) and the settings entry. The old embed
@@ -432,6 +441,12 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   // shell to create a blank Session; the mirrored listing must pick it up.
   await page.locator('[data-device-mesh-host-toggle]').click()
   await page.locator(`[data-dm-host-id="${device.deviceId}"]`).click()
+  // Re-selecting the host reopens its remembered Session in the remote pane;
+  // close the pane to bring the controller mirror back for the new-Session test.
+  const paneClose = page.locator('[data-device-mesh-remote-pane]')
+    .getByRole('button', { name: /^(Close|关闭)$/u })
+  await paneClose.waitFor({ state: 'visible', timeout: 20_000 })
+  await paneClose.click()
   await remote.waitFor({ state: 'visible', timeout: 20_000 })
   // A known seeded workspace rather than a positional row: adding a workspace
   // above changes the mirror's order.
@@ -440,7 +455,12 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   const sessionsBefore = await page.locator('[data-dm-remote-session]').count()
   await emptyWorkspace.hover()
   await emptyWorkspace.locator('.dm-remote-new-btn').click()
+  // The new-Session action opens this host's remote pane, whose native
+  // sidebar takes over; close it again before inspecting the controller mirror.
+  await paneClose.waitFor({ state: 'visible', timeout: 20_000 })
   await page.waitForTimeout(4_500)
+  await paneClose.click()
+  await remote.waitFor({ state: 'visible', timeout: 20_000 })
   if (await emptyWorkspace.getAttribute('aria-expanded') !== 'true') await emptyWorkspace.click()
   await waitFor(
     async () => (await page.locator('[data-dm-remote-session]').count()) > sessionsBefore,

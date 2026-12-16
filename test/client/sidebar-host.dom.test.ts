@@ -385,6 +385,41 @@ test('remote pane strips dm-embed for external URLs and reloads when portal orig
   }
 })
 
+test('the controller mirror yields to the remote native sidebar while the pane is open', async () => {
+  setupDom()
+  setSelectedHost('dm_remote')
+  await refreshMeshState()
+  const teardown = mountSidebarHost({
+    t: (key: string) => key,
+    openDevices: () => {},
+    openPortal: () => {},
+    connectDevice: () => {},
+  })
+  try {
+    const center = document.createElement('div')
+    center.className = 'shell_centerCol'
+    document.body.append(center)
+    const mirror = document.querySelector<HTMLElement>('[data-device-mesh-remote-workspaces]')
+    const view = document.querySelector<HTMLButtonElement>('[data-device-mesh-view-options]')
+    assert.ok(mirror)
+    assert.ok(view)
+    assert.equal(mirror.hidden, false)
+    assert.equal(view.hidden, false)
+
+    assert.equal(showRemotePane('dm_remote', 'Studio', 'http://127.0.0.1:41111/?token=t1', 'sess-remote'), true)
+    assert.equal(mirror.hidden, true, 'the mirror hides while its host has a native remote sidebar')
+    assert.equal(view.hidden, true, 'view options belong to the hidden mirror')
+    assert.ok(document.querySelector('.native-root')?.classList.contains('dm-remote-pane-open'))
+
+    disposeRemotePane()
+    assert.equal(mirror.hidden, false, 'closing the pane restores the controller mirror')
+    assert.equal(view.hidden, false)
+  } finally {
+    disposeRemotePane()
+    teardown()
+  }
+})
+
 test('switching to an online remote host refreshes workspaces exactly once', async () => {
   setupDom()
   let refreshCount = 0

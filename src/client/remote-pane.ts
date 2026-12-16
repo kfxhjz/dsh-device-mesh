@@ -13,6 +13,14 @@ const PANE_ATTR = 'data-device-mesh-remote-pane'
 const STYLE_ID = 'dm-remote-pane-style'
 const CENTER_SELECTOR = '[class$="_centerCol"], [class$="_viewArea"]'
 
+/** Window event fired whenever the pane's visible device changes. */
+export const REMOTE_PANE_VISIBILITY_EVENT = 'dsh-device-mesh:remote-pane-visibility'
+
+function notifyPaneVisibility(): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new window.Event(REMOTE_PANE_VISIBILITY_EVENT))
+}
+
 /** Localized copy for the remote pane; the caller supplies it from `t()`. */
 export interface RemotePaneStrings {
   readonly title: string
@@ -439,6 +447,7 @@ export function showRemotePane(
   root.hidden = false
   updateBounds()
   startBoundsTracking()
+  notifyPaneVisibility()
   return true
 }
 
@@ -450,6 +459,7 @@ export function hideRemotePane(): void {
   sessionTimers = []
   if (root !== null) root.hidden = true
   stopBoundsTracking()
+  notifyPaneVisibility()
 }
 
 /** Tear down all DOM nodes, observers and listeners owned by the remote pane. */
