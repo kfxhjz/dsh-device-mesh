@@ -96,7 +96,7 @@ Device A (daemon)                              Device B (controller)
 ## 环境要求
 
 - **DSH** `>=0.3.0-rc.2 <0.4.0`（在 `package.json` 的 `engines.dsh` 中声明）；CI 与发布门禁固定在 `0.3.0-rc.2`。不兼容的 DSH 版本会被拒绝，而不是静默降级。
-- **Node.js** `^24.22.3 || >=26.13.1`，用于构建插件和运行服务端安装。桌面版自带运行时。
+- **Node.js** `>=26.13.1`，用于构建插件和运行服务端安装。不再支持 Node.js 24。桌面版自带运行时。
 - **npm**（构建只使用 `package.json` 中声明的依赖）。
 - **pnpm**，用于 `dsh plugin add`/`remove`：DSH CLI 会把这两个命令转发给 pnpm，所以
   桌面版自带的 CLI 仍然需要 `PATH` 上有可用的 pnpm。CI 会安装 pnpm 11，pnpm 主版本

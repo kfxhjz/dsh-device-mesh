@@ -10,7 +10,7 @@
 
 | 要求 | 说明 |
 |---|---|
-| Node.js `^24.22.3 \|\| >=26.13.1` | DSH 0.3 的最低要求。host bundle 以 `node24` 为目标；完整源码覆盖率门槛建议使用 Node 26（`.nvmrc`）。 |
+| Node.js `>=26.13.1` | 本插件的最低支持版本（DSH 0.3 仍可在 Node 24 上运行，但本插件不再支持或测试它）。host bundle 以 `node26` 为目标；CI 使用 Node 26（`.nvmrc`）。 |
 | npm | 仓库使用 `package-lock.json`；干净安装用 `npm ci` 即可。 |
 | pnpm | `dsh plugin add`/`remove` 会转发给 pnpm，因此 DSH CLI 需要 `PATH` 上有 pnpm；CI 使用 pnpm 11。 |
 | DSH `0.3.0-rc.2` | 插件基于该基线构建和测试（`engines.dsh` 为 `>=0.3.0-rc.2 <0.4.0`）。 |

@@ -12,8 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Support DSH `0.3.0-rc.2`. The bundle now requires DSH
-  `>=0.3.0-rc.2 <0.4.0` and Node.js `^24.22.3 || >=26.13.1`, and CI/release
-  pin DSH `0.3.0-rc.2`.
+  `>=0.3.0-rc.2 <0.4.0` and Node.js `>=26.13.1`, and CI/release pin DSH
+  `0.3.0-rc.2`.
+- Require Node.js `>=26.13.1` and drop Node.js 24 support. The host bundle now
+  targets `node26`, CI runs Node 26 only, and the coverage gate always uses the
+  full `--test-coverage-include-all` thresholds instead of a Node 24
+  loaded-file fallback.
+- Run the macOS CI check on `macos-26-intel`. GitHub's arm64 macOS runners were
+  capacity constrained and the macOS jobs were not acquired before the job
+  timeout.
 - Cold Session titles and recency now come from
   `ctx.sessionProjections.getProjectionsFromCache(header, keys, options)`, with
   the lower-format `title` fallback, replacing the projection-cache read facades

@@ -21,8 +21,8 @@
 ## 1. 范围与版本基线
 
 - **DSH 基线：** `0.3.0-rc.2`；`package.json` 声明
-  `"engines": { "dsh": ">=0.3.0-rc.2 <0.4.0", "node": "^24.22.3 || >=26.13.1" }`。
-- **Node：** 构建和运行 `dsh web` 需要 24.22.3+（24.x）或 26.13.1+；桌面应用自带运行时，因此这主要影响
+  `"engines": { "dsh": ">=0.3.0-rc.2 <0.4.0", "node": ">=26.13.1" }`。
+- **Node：** 构建和运行 `dsh web` 需要 26.13.1+；不再支持 Node.js 24。桌面应用自带运行时，因此这主要影响
   开发与 CI。
 - **pnpm：** `dsh plugin add`/`remove` 会转发给 pnpm。桌面版自带的 CLI 仍需要
   `PATH` 上有 pnpm；CI 会安装 pnpm 11。
@@ -183,7 +183,7 @@ react, react/jsx-runtime, react-dom, react-dom/client, @deepseek-ai/cordis, zod,
 
 `scripts/build.mjs` 是一个很薄的 esbuild 包装：
 
-- **Host：** `src/host/index.ts` → `lib/host/index.js`，ESM，`node24`，
+- **Host：** `src/host/index.ts` → `lib/host/index.js`，ESM，`node26`，
   `packages: 'external'`，使 `ws`、`@noble/ciphers` 与 Node 内置模块从 profile 的
   `node_modules` 解析。
 - **Client：** `src/client/index.tsx` → `client.js`，CJS，`es2022`，
@@ -354,7 +354,7 @@ Android / iOS / 鸿蒙的原生外壳是另外的工作。深链是尽力而为�
 | Transport | `npm run test:transport` | 直连 listener/client、Origin 拒绝、上限、针对 mock 与真实 relay 的 relay v1/v2。 |
 | Host | `npm run test:host` | Store 原子性/恢复与身份密钥对校验、配对签名/TTL/重放、broker（含 relay 票据开关与待批准请求取消）、工作区映射与 64 KiB 列表预算、portal controller/daemon、本地 Web API。 |
 | Client | `npm test` | 覆盖 client store、normalizers、i18n 字典、QR 与 deep-link helper 的直接单测，sidebar host bar/switcher 的 happy-dom 测试，以及 bundle 是否注册预期 slot、是否没有 host-only import 的静态检查。 |
-| 覆盖率 | `npm run test:coverage` | 同一套测试，统计 `src/**/*.ts`。Node 26 上用 `--test-coverage-include-all` 计入从未加载的文件，并强制行/分支/函数门槛 80/72/77；Node 24 回退到已加载文件门槛（89/72/77），CI 在 Ubuntu 上同时运行两种模式。`src/client/index.tsx` 这个 bundle 入口刻意不在统计范围内（include glob 只匹配 `.ts`）；它的接线契约由 bundle 测试覆盖。 |
+| 覆盖率 | `npm run test:coverage` | 同一套测试，统计 `src/**/*.ts`。在 Node 26 上用 `--test-coverage-include-all` 计入从未加载的文件，并强制行/分支/函数门槛 80/72/77。`src/client/index.tsx` 这个 bundle 入口刻意不在统计范围内（include glob 只匹配 `.ts`）；它的接线契约由 bundle 测试覆盖。 |
 | 端到端 | `npm run test:e2e` | 两个隔离的 `dsh web` 实例：插件加载与本地 API；直连配对、SAS 批准、工作区列表与 portal；仅 relay 的配对与 portal；portal WebSocket 文本帧。 |
 | 浏览器 UI | `npm run test:ui`（包含在 `test:e2e` 中） | 无头 Chrome 打开 portal 并启动被控端真实 DSH UI，包括其要求 text 帧的 Remote stream WebSocket；无 Chrome 时 skip。 |
 
@@ -365,10 +365,11 @@ Android / iOS / 鸿蒙的原生外壳是另外的工作。深链是尽力而为�
 打 tag 前运行 `npm run release:check`：执行构建、typecheck、单元与 E2E、`npm pack --dry-run`，
 对应 [`RELEASE.zh.md`](../../RELEASE.zh.md) 的自动化门槛。
 
-CI 在 Ubuntu、macOS 上以 Node.js 24 和 26 运行 `npm ci`、`npm run build`、`npm run typecheck`、
-`npm run lint`、`npm test`，并把同一套单元门禁在 Windows/Node 24 上作为独立 job 运行（Windows
-单独失败不会阻塞 E2E）。覆盖率在 Ubuntu 上同时覆盖 Node 24（已加载文件回退门槛）与 Node 26
-（完整 include-all 门槛）。两个 E2E job 与发布门禁都使用 Node 26；`npm run test:e2e` 以全局安装的
+CI 在 Ubuntu 与 Intel macOS runner 上以 Node.js 26 运行 `npm ci`、`npm run build`、
+`npm run typecheck`、`npm run lint`、`npm test`，并把同一套单元门禁在 Windows/Node 26 上作为独立
+job 运行（Windows 单独失败不会阻塞 E2E）。macOS 检查使用 `macos-26-intel`，因为 GitHub 的 arm64
+macOS runner 容量不足。覆盖率在 Ubuntu 上以 Node.js 26 运行完整的 include-all 门槛，不再有
+Node 24 回退门槛。两个 E2E job 与发布门禁都使用 Node 26；`npm run test:e2e` 以全局安装的
 DSH `0.3.0-rc.2` 和 `DSH_CLI=dsh` 运行。另有独立的 `e2e-relay` job 会构建固定版本的 paseo-relay
 `v0.1.2` 二进制，并针对它运行 `test/transport/relay-e2e.test.ts` 与 `test/e2e/relay.test.ts`。
 夜间定时任务会完整重跑一次 CI，并额外运行 soak 套件。

@@ -12,7 +12,12 @@
 ### 变更（Changed）
 
 - 支持 DSH `0.3.0-rc.2`。bundle 现在要求 DSH `>=0.3.0-rc.2 <0.4.0` 与
-  Node.js `^24.22.3 || >=26.13.1`，CI 与发布门禁固定使用 DSH `0.3.0-rc.2`。
+  Node.js `>=26.13.1`，CI 与发布门禁固定使用 DSH `0.3.0-rc.2`。
+- 要求 Node.js `>=26.13.1`，不再支持 Node.js 24。host bundle 目标改为
+  `node26`，CI 只运行 Node 26，覆盖率门槛始终使用完整的
+  `--test-coverage-include-all` 阈值，不再保留 Node 24 的已加载文件回退门槛。
+- macOS CI 检查改用 `macos-26-intel`。GitHub 的 arm64 macOS runner 容量不足，
+  macOS job 在超时前未能被 runner 获取。
 - 冷 Session 的标题与最近活动时间改为通过
   `ctx.sessionProjections.getProjectionsFromCache(header, keys, options)` 读取，
   并在格式版本较低时回退读取 `title`，替代 DSH 0.3 移除的投影缓存读取门面。

@@ -150,8 +150,8 @@ Device A (daemon)                              Device B (controller)
 - **DSH** `>=0.3.0-rc.2 <0.4.0` (declared in `package.json` → `engines.dsh`);
   CI and the release gate are pinned to `0.3.0-rc.2`. Incompatible DSH versions
   are rejected instead of silently degrading.
-- **Node.js** `^24.22.3 || >=26.13.1` to build the plugin and to run server installs. The
-  desktop app ships its own runtime.
+- **Node.js** `>=26.13.1` to build the plugin and to run server installs. Node.js 24
+  is no longer supported. The desktop app ships its own runtime.
 - **npm** (the build uses only the dependencies in `package.json`).
 - **pnpm** for `dsh plugin add`/`remove`: the DSH CLI forwards those commands to
   pnpm, so the desktop app's bundled CLI still needs a working pnpm on `PATH`.

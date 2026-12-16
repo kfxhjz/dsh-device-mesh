@@ -14,7 +14,7 @@ license your contributions under the repository's [MIT license](LICENSE).
 
 | Requirement | Notes |
 |---|---|
-| Node.js `^24.22.3 \|\| >=26.13.1` | Required by DSH 0.3. The host bundle targets `node24`; Node 26 is recommended for the full source-coverage gate (`.nvmrc`). |
+| Node.js `>=26.13.1` | Minimum supported by this plugin (DSH 0.3 also runs on Node 24, but this plugin no longer supports or tests it). The host bundle targets `node26`; CI uses Node 26 (`.nvmrc`). |
 | npm | The repository uses `package-lock.json`; `npm ci` is fine for clean installs. |
 | pnpm | `dsh plugin add`/`remove` forwards to pnpm, so the DSH CLI needs pnpm on `PATH`; CI uses pnpm 11. |
 | DSH `0.3.0-rc.2` | The plugin is built and tested against this baseline (`engines.dsh` is `>=0.3.0-rc.2 <0.4.0`). |

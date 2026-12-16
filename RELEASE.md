@@ -8,7 +8,7 @@ any item below is unchecked.
 
 ## 1. Automated gate
 
-Run from a clean checkout with Node.js `^24.22.3 || >=26.13.1`:
+Run from a clean checkout with Node.js `>=26.13.1`:
 
 ```sh
 npm ci
@@ -25,7 +25,7 @@ npm pack --dry-run     # must list 11 files (lib/, client.js, cordis.patch.yml, 
 | `npm run build` | `lib/host/index.js` and `client.js` produced |
 | `npm run typecheck` | no errors |
 | `npm test` | all unit/host/client tests pass |
-| `npm run test:coverage` | source line/branch/function thresholds pass (full gate on Node 26, fallback on Node 24) |
+| `npm run test:coverage` | full `--test-coverage-include-all` source line/branch/function thresholds pass on Node 26 |
 | `npm run test:e2e` | plugin load, direct pairing + portal, portal WebSocket text frames, real paseo-relay path, real-browser remote UI; browser test skips without Chrome |
 | `npm pack --dry-run` | 11 files, no tests/docs/`node_modules`/secrets |
 | `git status --short` | empty |

@@ -25,9 +25,9 @@ restating them.
 ## 1. Scope and version baseline
 
 - **DSH baseline:** `0.3.0-rc.2`; `package.json` declares
-  `"engines": { "dsh": ">=0.3.0-rc.2 <0.4.0", "node": "^24.22.3 || >=26.13.1" }`.
-- **Node:** 24.22.3+ (24.x) or 26.13.1+ to build and run `dsh web`; the desktop app ships its own
-  runtime, so this matters mainly for development and CI.
+  `"engines": { "dsh": ">=0.3.0-rc.2 <0.4.0", "node": ">=26.13.1" }`.
+- **Node:** 26.13.1+ to build and run `dsh web`; Node.js 24 is no longer supported. The desktop
+  app ships its own runtime, so this matters mainly for development and CI.
 - **pnpm:** `dsh plugin add`/`remove` forwards to pnpm. The desktop app's bundled
   CLI still needs pnpm on `PATH`; CI installs pnpm 11.
 - **npm:** used for `npm ci`, the build, tests and `npm pack`.
@@ -192,7 +192,7 @@ into `client.js`; do not mark them external.
 
 `scripts/build.mjs` is a thin esbuild wrapper:
 
-- **Host:** `src/host/index.ts` → `lib/host/index.js`, ESM, `node24`,
+- **Host:** `src/host/index.ts` → `lib/host/index.js`, ESM, `node26`,
   `packages: 'external'` so `ws`, `@noble/ciphers` and Node built-ins resolve from
   the profile's `node_modules`.
 - **Client:** `src/client/index.tsx` → `client.js`, CJS, `es2022`,
@@ -371,7 +371,7 @@ portal, DSH wiring or the client boot graph.
 | Transport | `npm run test:transport` | Direct listener/client, Origin rejection, limits, relay v1/v2 against a mock and a real relay. |
 | Host | `npm run test:host` | Store atomicity/recovery and identity key-pair validation, pairing signatures/TTL/replay, broker (including relay-ticket gating and pending-request cancellation), workspace mapping plus the 64 KiB listing budget, portal controller/daemon, local Web API. |
 | Client | `npm test` | Direct unit tests for the client store, normalizers, i18n dictionaries, QR and deep-link helpers, a happy-dom test for the sidebar host bar/switcher, plus static checks that the bundle registers the expected slots and has no host-only imports. |
-| Coverage | `npm run test:coverage` | The same suites over `src/**/*.ts`. On Node 26 `--test-coverage-include-all` counts never-loaded files and enforces 80/72/77 line/branch/function thresholds; Node 24 falls back to loaded-file thresholds (89/72/77), and CI runs both modes on Ubuntu. The `src/client/index.tsx` bundle entry is deliberately out of scope (the include glob is `.ts`-only); its wiring contract is covered by the bundle test. |
+| Coverage | `npm run test:coverage` | The same suites over `src/**/*.ts`. `--test-coverage-include-all` counts never-loaded files and enforces 80/72/77 line/branch/function thresholds on Node 26. The `src/client/index.tsx` bundle entry is deliberately out of scope (the include glob is `.ts`-only); its wiring contract is covered by the bundle test. |
 | End-to-end | `npm run test:e2e` | Two isolated `dsh web` instances: plugin load and local API; direct pairing, SAS approval, workspace list and portal; relay-only pairing and portal; portal WebSocket text frames. |
 | Browser UI | `npm run test:ui` (part of `test:e2e`) | Headless Chrome opens the portal and boots the daemon's real DSH UI, including its text-frame Remote stream WebSocket; skips without Chrome. |
 
@@ -382,10 +382,11 @@ plain checkout.
 Use `npm run release:check` before tagging: it runs the build, typecheck, unit and E2E suites plus `npm pack --dry-run`,
 matching the automated half of [`RELEASE.md`](../RELEASE.md).
 
-CI runs `npm ci`, `npm run build`, `npm run typecheck`, `npm run lint` and `npm test` on Ubuntu and macOS
-for Node.js 24 and 26, and the same unit gate on Windows for Node.js 24 in a separate job (a Windows-only
-failure does not gate the E2E jobs). Coverage runs on Ubuntu for both Node versions: the full include-all gate
-on Node 26 and the loaded-file fallback on Node 24. Both E2E jobs and the release gate run on Node 26;
+CI runs `npm ci`, `npm run build`, `npm run typecheck`, `npm run lint` and `npm test` on Ubuntu and an Intel
+macOS runner with Node.js 26, and the same unit gate on Windows with Node.js 26 in a separate job (a
+Windows-only failure does not gate the E2E jobs). The macOS check uses `macos-26-intel` because GitHub's
+arm64 macOS runners are capacity constrained. Coverage runs on Ubuntu with Node.js 26; there is no Node 24
+fallback any more. Both E2E jobs and the release gate run on Node 26;
 `npm run test:e2e` uses `DSH_CLI=dsh` with DSH `0.3.0-rc.2` installed globally. A separate `e2e-relay` job
 builds the pinned paseo-relay `v0.1.2` binary and runs `test/transport/relay-e2e.test.ts` plus
 `test/e2e/relay.test.ts` against it. The nightly schedule repeats the full run and also executes the soak suite.
