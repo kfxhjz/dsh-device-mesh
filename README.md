@@ -13,7 +13,7 @@ one-time pairing, any paired device can open another device's full DSH Web UI â€
 conversations, approvals, terminal, files and settings â€” as if you were sitting
 in front of it.
 
-> Status: developer preview (`v0.1.10`), targeting DSH `0.3.0-rc.2`.
+> Status: developer preview (`v0.1.11`), targeting DSH `0.3.0-rc.2`.
 > Design and security model: [docs/DESIGN.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/DESIGN.md).
 > Wire protocol: [docs/PROTOCOL.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/PROTOCOL.md).
 
@@ -335,9 +335,11 @@ the pending request automatically.
   and no remote credential reaches the browser. The same center-column surface
   is used in the Desktop shell: the portal cookie is `SameSite=None; Secure`, and
   the response is a bootstrap page that lets the cross-site `dsh-app:` iframe
-  acquire it. The remote shell's own sidebars are collapsed and its Session is
-  selected from `?dm-session=`, so it reads like the local conversation column.
-  Right-sidebar Browser tab and the system browser remain fallbacks.
+  acquire it. The remote shell keeps its native sidebar, so adding workspaces
+  and opening remote settings work inside the pane; only this plugin's duplicate
+  host switcher and mirror are hidden. Its Session is selected from
+  `?dm-session=`. Right-sidebar Browser tab and the system browser remain
+  fallbacks.
 - The **host switcher above Workspaces** mirrors the selected daemon's
   workspaces and sessions (marked with a **Remote** badge); opening a row starts
   the same portal. A listing is capped at 200 sessions across at most 100

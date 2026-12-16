@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.1.11 - 2026-12-16
+
+### Fixed
+
+- The embedded remote control view no longer hides the remote DSH shell's native
+  left sidebar. Its workspace browser and settings entry remain reachable, so a
+  remote host can add a workspace and open settings from the controller pane
+  directly. Only this plugin's duplicate host switcher and workspace mirror are
+  hidden inside the portal.
+
 ### Changed
 
 - Support DSH `0.3.0-rc.2`. The bundle now requires DSH

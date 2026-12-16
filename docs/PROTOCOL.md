@@ -1,7 +1,7 @@
 # DSH Device Mesh Wire Protocol v1
 [简体中文](zh/PROTOCOL.zh.md) | English
 
-Status: **stable for wire protocol v1** (plugin `0.1.10`). This document is normative;
+Status: **stable for wire protocol v1** (plugin `0.1.11`). This document is normative;
 `src/shared/protocol.ts` is the executable form of the contract.
 
 ## Contents
@@ -466,10 +466,12 @@ origin. The daemon's DSH cookie never crosses the Mesh.
 The portal iframe may carry `?dm-session=<session-id>&dm-embed=1`. The portal
 response stores the id in `sessionStorage` and the remote copy of this plugin
 opens that Session through `uiWorkspace.openSession` once the shell is ready,
-while `dm-embed=1` injects the layout override that collapses the remote
-sidebars. This is best effort: when DSH's UI surface changes, or the remote
-document's CSP forbids inline script/style, the layout/deep-link injection is
-skipped and the user lands on the remote home page and navigates inside it.
+while `dm-embed=1` injects a layout override that hides only this plugin's
+duplicate host switcher and workspace mirror. The remote shell keeps its native
+sidebar, so adding workspaces and opening settings remain reachable. This is
+best effort: when DSH's UI surface changes, or the remote document's CSP forbids
+inline script/style, the layout/deep-link injection is skipped and the user
+lands on the remote home page and navigates inside it.
 
 A parent that wants a new Session carries
 `?dm-new-session=<workspace-id>&dm-new-session-request=<id>` instead. The portal

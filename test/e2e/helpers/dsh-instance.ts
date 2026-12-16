@@ -158,10 +158,20 @@ export async function createHomes(count = 2): Promise<HomeSet> {
   }
 }
 
-/** Boot one `dsh web` instance on an OS-assigned port. */
-export async function startInstance(home: string, label: string): Promise<DshInstance> {
+/**
+ * Boot one `dsh web` instance on an OS-assigned port.
+ * @param extraEnv - additional environment for this instance; tests use it to
+ *   make the daemon behave like a remote/headless host (for example an SSH
+ *   launch makes DSH pick its in-app directory browser instead of a native
+ *   chooser on the daemon's display).
+ */
+export async function startInstance(
+  home: string,
+  label: string,
+  extraEnv: NodeJS.ProcessEnv = {},
+): Promise<DshInstance> {
   const child = spawn(dshCliPath(), ['web', '--no-open', '--port', '0'], {
-    env: { ...process.env, DSH_HOME: home },
+    env: { ...process.env, DSH_HOME: home, ...extraEnv },
     cwd: repoRoot,
     stdio: ['ignore', 'pipe', 'pipe'],
   })

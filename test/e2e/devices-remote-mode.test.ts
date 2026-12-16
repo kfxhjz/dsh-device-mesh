@@ -66,6 +66,10 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   const daemonHome = homeSet.homes[0]!
   const remotePath = join(daemonHome, 'remote-demo-workspace')
   mkdirSync(remotePath, { recursive: true })
+  // A directory that is not a workspace yet: the embedded remote UI must be
+  // able to add it through its native workspace browser.
+  const addedPath = join(daemonHome, 'remote-added-workspace')
+  mkdirSync(addedPath, { recursive: true })
   mkdirSync(join(daemonHome, 'storages'), { recursive: true })
   const workspaceId = randomUUID()
   const now = new Date().toISOString()
@@ -102,7 +106,11 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
     },
   }))
   const [daemon, controller] = await Promise.all([
-    startInstance(homeSet.homes[0]!, 'mirror-daemon'),
+    // Model a remotely controlled host that cannot use a chooser on its own
+    // display: DSH then serves the in-app directory browser through the portal.
+    startInstance(homeSet.homes[0]!, 'mirror-daemon', {
+      SSH_CONNECTION: '192.0.2.10 40000 192.0.2.20 22',
+    }),
     startInstance(homeSet.homes[1]!, 'mirror-controller'),
   ])
   const browser = await chromium.launch({ executablePath, headless: true })
@@ -235,6 +243,94 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   const frameText = (await frame.evaluate(() => document.body.innerText).catch(() => '')).replace(/\s+/gu, ' ')
   assert.ok(!frameText.includes('cross-site request'), `remote pane hit the portal fence: ${frameText.slice(0, 200)}`)
 
+  // The embedded remote shell must keep its native left sidebar: it owns the
+  // workspace browser (add workspace) and the settings entry. The old embed
+  // override hid this column, leaving both actions unreachable.
+  const remoteSidebarWidth = async (): Promise<number> => await frame.evaluate(() => {
+    const col = document.querySelector('[class$="_sidebarCol"]')
+    if (!(col instanceof HTMLElement) || col.getClientRects().length === 0) return -1
+    return col.getBoundingClientRect().width
+  })
+  await waitFor(async () => await frame.evaluate(
+    () => document.querySelector('[class$="_sidebarCol"]') !== null ? true : undefined,
+  ), 20_000, () => 'the embedded remote layout did not mount its sidebar column')
+  assert.ok(await remoteSidebarWidth() >= 0, 'the embedded remote sidebar must not be display:none')
+  if ((await remoteSidebarWidth()) < 200) {
+    const toggled = await frame.evaluate(() => {
+      const toggle = document.querySelector('[data-sidebar-toggle]')
+      if (!(toggle instanceof HTMLElement)) return false
+      toggle.click()
+      return true
+    })
+    assert.equal(toggled, true, 'the embedded remote UI must expose its sidebar toggle')
+    await waitFor(async () => (await remoteSidebarWidth()) >= 200 ? true : undefined,
+      10_000, () => 'the embedded remote sidebar did not expand')
+  }
+  await frame.evaluate(() => {
+    document.querySelectorAll('[class*="_mask_"]').forEach((element) => { element.remove() })
+  })
+
+  // Settings: the native sidebar-foot account menu opens the remote DSH
+  // settings dialog. It is reachable only when the remote sidebar (and its
+  // footer) is still rendered inside the portal.
+  const accountMenu = frame
+    .locator('button[aria-label="Account menu"], button[aria-label="账号菜单"]')
+    .first()
+  await accountMenu.waitFor({ state: 'visible', timeout: 10_000 })
+  // The account menu renders its own modal mask as soon as it opens; a
+  // Playwright pointer click waits on that mask and never completes. Trigger
+  // the button's own click handler instead, then use the normal menu item.
+  await accountMenu.evaluate((button) => { (button as HTMLElement).click() })
+  await frame.getByRole('menuitem', { name: /^(Settings|设置)$/u }).first()
+    .click({ timeout: 10_000 })
+  const settingsDialog = frame.locator('[data-shortcut-modal="settings"]')
+  await settingsDialog.waitFor({ state: 'visible', timeout: 10_000 })
+  // Close through the dialog's own button: Escape is consumed by whichever
+  // layer (the account menu, the modal stack) currently owns the document.
+  await settingsDialog.locator('button[class$="_close"]').first().click()
+  await settingsDialog.waitFor({ state: 'detached', timeout: 10_000 })
+  // A signed-out remote opens its "Get started" sign-in dialog underneath the
+  // settings panel. Dismiss it so the workspace toolbar is clickable.
+  const onboardingClose = frame
+    .locator('button[aria-label="Close"]:visible, button[aria-label="关闭"]:visible')
+    .first()
+  if (await onboardingClose.count() > 0) {
+    await onboardingClose.click()
+    await onboardingClose.waitFor({ state: 'detached', timeout: 5_000 })
+  }
+
+  // Add workspace: the toolbar button opens the remote directory picker; enter
+  // a remote path and confirm it. The daemon's own registry must then contain
+  // the new workspace, proving the action ran on the remote host.
+  const addWorkspace = frame
+    .locator('button[aria-label="Add workspace"], button[aria-label="添加工作区"]')
+    .first()
+  await addWorkspace.waitFor({ state: 'visible', timeout: 10_000 })
+  await addWorkspace.click()
+  const directoryDialog = frame.getByRole('dialog').filter({
+    hasText: /Select Workspace Directory|选择工作区目录/u,
+  })
+  await directoryDialog.waitFor({ state: 'visible', timeout: 10_000 })
+  await directoryDialog
+    .locator('button[aria-label="Edit path"], button[aria-label="编辑路径"]')
+    .first()
+    .click()
+  const pathInput = directoryDialog
+    .locator('input[aria-label="Edit path"], input[aria-label="编辑路径"]')
+    .first()
+  await pathInput.waitFor({ state: 'visible', timeout: 5_000 })
+  await pathInput.fill(addedPath)
+  await pathInput.press('Enter')
+  await pathInput.waitFor({ state: 'detached', timeout: 10_000 })
+  const openDirectory = directoryDialog.getByRole('button', { name: /^(Open|打开)$/u })
+  await waitFor(async () => await openDirectory.isEnabled() ? true : undefined,
+    10_000, () => 'the remote directory picker did not select the seeded path')
+  await openDirectory.click()
+  await waitFor(async () => {
+    const result = await daemon.api<{ workspaces: Array<{ path: string }> }>('workspaces.refresh', {})
+    return result.workspaces.some(workspace => workspace.path === addedPath) ? true : undefined
+  }, 20_000, () => 'the remote host did not register the workspace added from the embedded UI')
+
   // The embedded remote shell still renders its right-sidebar control. It must
   // actually open the pane's right sidebar instead of doing nothing because the
   // embed CSS hides the column.
@@ -337,7 +433,9 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   await page.locator('[data-device-mesh-host-toggle]').click()
   await page.locator(`[data-dm-host-id="${device.deviceId}"]`).click()
   await remote.waitFor({ state: 'visible', timeout: 20_000 })
-  const emptyWorkspace = page.locator('[data-dm-remote-workspace]').nth(1)
+  // A known seeded workspace rather than a positional row: adding a workspace
+  // above changes the mirror's order.
+  const emptyWorkspace = page.locator('[data-dm-remote-workspace][title="Remote Workspace 0"]')
   await emptyWorkspace.waitFor({ state: 'visible', timeout: 20_000 })
   const sessionsBefore = await page.locator('[data-dm-remote-session]').count()
   await emptyWorkspace.hover()
