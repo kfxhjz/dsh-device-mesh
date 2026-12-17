@@ -1,7 +1,7 @@
 # DSH Device Mesh — Architecture and Security Design
 [简体中文](zh/DESIGN.zh.md) | English
 
-Status: **developer preview** (plugin `0.1.13`, targeting DSH `0.3.0-rc.2`). The wire contract is
+Status: **developer preview** (plugin `0.1.14`, targeting DSH `0.3.0-rc.2`). The wire contract is
 normative in [PROTOCOL.md](PROTOCOL.md); this document explains why the system is
 built this way, where its boundaries are, and how it evolves.
 
@@ -275,24 +275,24 @@ only the DSH client context. It registers:
 
 - a keyed `main` Devices panel, a `sidebar.panellist` entry with a
   pending-pairing badge, and a `shell.overlay` for pending pairing requests;
-- a plain-DOM **host bar** inserted above ui-workspace's section header. The
-  sidebar contract exposes no slot between the panel list and
-  `sidebar.workspaces` (a single slot owned by ui-workspace), so the bar anchors
-  to `data-sidebar-workspace-header` where present and falls back to the
-  shipped `sectionHeader` CSS module class. It is removed and re-inserted if the
-  browser re-renders, and hides itself in the 56px rail (the panel-list entry
-  remains the fallback entrance).
+- a plain-DOM **host selector** inserted directly above the native New Session
+  row (anchored to the hashed `_newSessionRow` class). The sidebar contract
+  exposes no slot for it, so it re-inserts when React replaces the row and hides
+  itself in the 56px rail (the panel-list entry remains the fallback entrance).
 
 The panel polls `POST /api/device-mesh` with `{ endpoint, payload }` every 2.5 s
 while visible. It is the management surface: this device, pairing QR/link, paired
 devices with online/connecting/offline status and pending approvals. Workspaces
-are not repeated here; the sidebar host bar renders them for the selected host.
-Opening remote control mounts an **iframe over the official center column**
-(`data-device-mesh-remote-pane`) and points it at the loopback portal. This is
-the device-workspace federation pattern used by `dsh-remote-workspace`: the peer
-renders its real GUI in place, the local sidebar stays usable, and no second
-window or credential is needed. The iframe is fixed to the center column's
-bounding box so it never covers the sidebar.
+are not mirrored in the normal path: selecting an online host opens its portal
+and the whole DSH shell yields to that host. The portal iframe
+(`data-device-mesh-remote-pane`) covers the window; the controller shell
+(`#root`) stays mounted but hidden and inert, so local drafts and subscriptions
+survive. A visible remote pane owns the window; the controller's host selector is
+lifted to `document.body` above the remote sidebar's New Session row. Selecting
+**This device** hides the pane and restores the local shell. While switching
+remote A to remote B the context stays up until the new pane is visible. If the
+pane cannot be embedded, the older read-only mirror remains as a fallback; it is
+not shown while a remote pane owns the window.
 
 The relay endpoint and the local relay daemon are separate: outbound controller
 sessions use the endpoint even when **Allow relay control of this device** is
@@ -339,12 +339,11 @@ token entry gets a same-origin bootstrap page that stores the cookie. Every
 cookie-authenticated request is fenced to `same-origin`/`none`, and a request
 without Fetch Metadata is rejected. The remote
 document is embedded with `?dm-embed=1`: the portal injects a small layout
-override that hides the remote shell's native left sidebar and this plugin's
-duplicate host switcher and workspace mirror. The controller's left host mirror
-is therefore the only workspace list. Its host bar exposes add-workspace and
-remote-settings actions, which the remote copy of this plugin runs against the
-remote shell's own controls through the pane's message bridge. `?dm-session=`
-makes the remote copy select the clicked Session.
+override that hides the remote copy of this plugin's host selector and mirror
+(so there is no nested host switcher) and reserves 76px above the remote New
+Session row for the controller-owned host selector overlay. The remote shell's
+native sidebar, workspace header actions and settings stay visible and own the
+whole shell. `?dm-session=` makes the remote copy select the clicked Session.
 
 If the cookie is still withheld, the portal returns a tiny page that posts
 `auth-failed` to the parent; the parent then falls back to the right-sidebar
@@ -356,43 +355,34 @@ reusable browser window with a same-origin portal bootstrap on plain Web. A
 direct `window.open(portalUrl, '_blank', 'noopener,noreferrer')` is last: the
 DSH Desktop main window routes `http:`/`https:` to `shell.openExternal`.
 
-### 8.3 Local vs remote workspaces
-DSH's native `sidebar.workspaces` is a single slot owned by `ui-workspace`, and
-workspace rows expose no third-party slot. The plugin cannot inject remote rows
-into the native tree without replacing that tree.
+### 8.3 Host as the app-wide context
 
-- **MVP (no upstream change).** The **sidebar host switcher above Workspaces**
-  displays the current host and lists this host plus paired remotes with live
-  status. Selecting a remote host hides the native browser (`dm-remote-mode`)
-  and renders a **remote mirror** in the same region: host name,
-  status, refresh/manage/open-control actions, and that host's workspaces and
-  sessions; clicking one opens the device portal. While a remote host stays
-  selected, the mirror re-requests that device's workspace listing every 5 s so
-  running / awaiting / unread state tracks the daemon; running sessions show the
-  same spinner as the native tree. Loading, empty, offline,
-  connecting and error states are explicit, and the native list returns
-  immediately when this host is selected again. Remote rows never masquerade as
-  local. The mirror carries its own **View options** menu (group by workspace or
-  one flat list, order by recent activity or title, hide/show/only archived
-  sessions, persisted per device), a **New session** action on each workspace
-  row, and per-session **Archive / Unarchive** through the `session.archive`
-  RPC, which calls the daemon's `workspaceRegistry` so local and remote views
-  agree. New Session is a navigation request, not a new Mesh RPC: the
-  controller opens the portal with `dm-new-session` plus a request id and the
-  remote copy of the plugin calls the shell's native
-  `uiWorkspace.startSession(workspaceId)`; the URL/sessionStorage path and the
-  retried postMessage path share the request id, so at most one Session is
-  created. **Add host** mirrors Paseo's flow: direct connection, paste pairing
-  link, and remote SSH (marked planned until an SSH transport exists).
-- **Upstream boundary (Phase 2).** The clean final form is a small
-  `sidebar.workspace.row.trailing` slot in `ui-workspace` (roughly 30 lines) so a
-  plugin can render a device badge on a native workspace row. The plugin would
-  then use the native tree for both scopes. Replacing `sidebar.workspaces`
-  wholesale is explicitly not chosen: it duplicates core rendering and breaks on
-  DSH releases.
+Selecting a host is an app-wide context switch, not a filter on the local
+workspace list. The host selector sits above New Session and lists this device
+plus paired, controllable remotes with live status; **Add host** stays in that
+menu. Adding/removing devices and pairing remain local because the **Devices**
+panel is part of the controller shell.
 
-This boundary is intentional: the MVP is fully functional without touching DSH,
-and the upstream patch is a rendering improvement, not a protocol dependency.
+- **Remote selection.** Selecting an online remote host opens its portal
+  automatically. The portal iframe covers the window and renders that host's
+  native DSH shell: native sidebar, workspace header (search, view options,
+  add workspace), settings, conversations and plugins. There is no controller
+  mirror in this path, so there is no duplicate sidebar and no action bridge to
+  maintain. The controller shell (`#root`) is hidden and inert but remains
+  mounted, so local drafts and subscriptions survive; selecting **This device**
+  hides the pane and restores it.
+- **Host selector.** The controller-owned selector is moved to `document.body`
+  while a remote pane is visible and sits between the remote logo row and New
+  Session. The embed stylesheet reserves exactly that 76px strip. Switching
+  remote A to remote B keeps the context up while the new pane loads.
+- **Fallback.** If the full-window portal cannot be embedded, the older
+  read-only mirror is still used; its add-workspace/settings buttons are hidden
+  while the host-context overlay is active. Offline or connecting hosts keep the
+  local shell and the mirror's status/reconnect card.
+- **Upstream boundary.** No ui-workspace change is required for the native
+  remote shell. The mirror fallback still relies on injecting DOM around the
+  native Workspaces section; if a future DSH changes those hashed classes the
+  fallback hides itself and the Devices panel remains the management entry.
 
 ## 9. Platform matrix
 | Capability | A: Linux desktop | B: Linux server (`dsh web --no-open`) | C: macOS desktop | D: mobile (future: Android / iOS / HarmonyOS) |

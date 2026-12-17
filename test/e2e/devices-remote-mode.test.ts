@@ -53,7 +53,7 @@ interface HostState {
   pendingPairings: Array<{ requestId: string }>
 }
 
-test('switching to a remote host mirrors its workspaces in the sidebar', { timeout: 240_000 }, async (t) => {
+test('switching hosts takes over the whole DSH shell with the remote host', { timeout: 240_000 }, async (t) => {
   const executablePath = chromePath()
   if (executablePath === undefined) {
     t.skip('Chrome/Chromium not installed; set CHROME_PATH to run the browser UI E2E')
@@ -180,65 +180,38 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
 
   const bar = page.locator('[data-device-mesh-host-bar]')
   await bar.waitFor({ state: 'visible', timeout: 20_000 })
+  const root = page.locator('#root')
+  assert.equal(await root.getAttribute('data-dm-context-hidden'), null, 'local mode must not be hidden')
+  assert.equal(await page.evaluate(() => {
+    const hostBar = document.querySelector('[data-device-mesh-host-bar]')
+    const row = hostBar?.nextElementSibling
+    return row instanceof HTMLElement && row.className.includes('newSessionRow')
+  }), true, 'the host selector sits directly above the local New Session row')
+
   const nativeHeader = page.locator('[data-sidebar-workspace-header], [class*="sectionHeader"]').first()
   const headerVisible = async (): Promise<boolean> =>
     await nativeHeader.evaluate(element => getComputedStyle(element).display !== 'none').catch(() => false)
   assert.equal(await headerVisible(), true, 'the native workspace header is visible in local mode')
 
-  // Switch to the paired host through the sidebar dropdown.
+  // Omit host switch: selecting a remote host switches the whole DSH shell.
   await page.locator('[data-device-mesh-host-toggle]').click()
   await page.locator(`[data-dm-host-id="${device.deviceId}"]`).click()
-  const remote = page.locator('[data-device-mesh-remote-workspaces]')
-  await remote.waitFor({ state: 'visible', timeout: 20_000 })
-  // The native section header (search/actions) stays visible in remote mode:
-  // the remote host is expected to look like the local workspace browser.
-  assert.equal(await headerVisible(), true, 'the native workspace header must stay visible in remote mode')
-  // Regression: the periodic rail check used to measure the now-hidden native
-  // header (0px) and hide the mirror on the next tick.
-  await page.waitForTimeout(1_500)
-  assert.equal(await remote.isVisible(), true, 'the remote mirror must survive the rail check')
-  const remoteText = (await remote.innerText()).replace(/\s+/gu, ' ')
-  assert.ok(remoteText.includes('Remote Demo Workspace'), `remote mirror should list the seeded workspace, got: ${remoteText}`)
-  // The seeded remote workspace must be mirrored in the sidebar.
-  await page.getByText('Remote Demo Workspace').first().waitFor({ state: 'visible', timeout: 20_000 })
-  const workspaceRow = page.locator('[data-dm-remote-workspace]').first()
-  await workspaceRow.click()
-  const remoteSession = page.locator('[data-dm-remote-session]').first()
-  if (await remoteSession.count() > 0) {
-    await remoteSession.waitFor({ state: 'visible', timeout: 10_000 })
-  }
-  if (process.env.DSH_MESH_E2E_VERBOSE === '1') {
-    console.log('LIST_METRICS', JSON.stringify(await remote.evaluate(el => ({
-      rows: el.querySelectorAll('[data-dm-remote-workspace]').length,
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      overflow: getComputedStyle(el).overflowY,
-    }))))
-  }
-  const bottom = await remote.evaluate((element) => {
-    element.scrollTop = element.scrollHeight
-    return { top: element.scrollTop, height: element.clientHeight, total: element.scrollHeight }
-  })
-  assert.ok(bottom.top + bottom.height >= bottom.total - 2, `remote tree did not reach the bottom: ${JSON.stringify(bottom)}`)
-  const lastWorkspace = page.locator('[data-dm-remote-workspace]').last()
-  assert.equal(await lastWorkspace.isVisible(), true, 'the last remote workspace must be reachable after scrolling')
-  const lastRect = await lastWorkspace.evaluate(element => element.getBoundingClientRect().toJSON())
-  const viewport = await page.evaluate(() => window.innerHeight)
-  assert.ok(lastRect.bottom <= viewport, `last remote workspace is clipped below the viewport: ${JSON.stringify(lastRect)} > ${viewport}`)
-  await page.screenshot({ path: '.test/e2e/evidence/sidebar-remote-mode.png', fullPage: false }).catch(() => undefined)
 
-  // Clicking a remote session must open that session on the first attempt.
-  if (await remoteSession.count() > 0) {
-    await remoteSession.click()
-    await waitFor(async () => {
-      const selected = await page.locator('[data-dm-remote-session][aria-selected="true"]').count()
-      return selected > 0 ? true : undefined
-    }, 10_000, () => 'remote session was not marked selected')
-  } else {
-    await workspaceRow.click()
-  }
   const pane = page.locator('[data-device-mesh-remote-pane]')
-  await pane.waitFor({ state: 'visible', timeout: 20_000 })
+  await pane.waitFor({ state: 'visible', timeout: 30_000 })
+  await waitFor(async () => (await root.getAttribute('data-dm-context-hidden')) !== null ? true : undefined,
+    15_000, () => 'the remote context did not hide the local shell')
+  assert.equal(await root.evaluate(element => getComputedStyle(element).display), 'none')
+  assert.equal(
+    await bar.evaluate(element => element.parentElement === document.body
+      && element.classList.contains('dm-host-context-bar')),
+    true,
+    'the controller host selector stays above the remote shell',
+  )
+  assert.ok((await bar.innerText()).includes(device.name), 'the host selector names the selected remote host')
+  assert.equal(await page.locator('[data-device-mesh-add-workspace]').isVisible().catch(() => false), false,
+    'fallback mirror controls stay hidden in full remote context')
+
   const frame = await waitFor(async () => {
     const found = page.frames().find(item => item !== page.mainFrame() && /^http:\/\/127\.0\.0\.1:\d+\//u.test(item.url()))
     if (found === undefined) return undefined
@@ -248,23 +221,37 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   const frameText = (await frame.evaluate(() => document.body.innerText).catch(() => '')).replace(/\s+/gu, ' ')
   assert.ok(!frameText.includes('cross-site request'), `remote pane hit the portal fence: ${frameText.slice(0, 200)}`)
 
-  // The controller's left mirror owns the workspace list. The remote shell's
-  // native sidebar stays hidden inside the portal so only one list is shown.
-  assert.equal(await remote.isVisible().catch(() => false), true,
-    'the controller mirror must stay visible while the pane is open')
-  await waitFor(async () => await frame.evaluate(
-    () => document.querySelector('[class$="_sidebarCol"]') !== null ? true : undefined,
-  ), 20_000, () => 'the embedded remote layout did not mount its sidebar column')
-  assert.equal(await frame.evaluate(() => {
-    const col = document.querySelector('[class$="_sidebarCol"]')
-    return col instanceof HTMLElement ? getComputedStyle(col).display : 'missing'
-  }), 'none', 'the embedded remote sidebar must stay hidden; the controller mirror owns the list')
+  // The remote shell owns the full window and its own native sidebar, including
+  // the original three workspace controls. No controller mirror is shown.
+  await frame.locator('[class$="_sidebarCol"]').waitFor({ state: 'visible', timeout: 20_000 })
+  await frame.getByText('Remote Demo Workspace').first().waitFor({ state: 'visible', timeout: 20_000 })
+  await frame.locator('input[class*="_searchInput"]:visible').first().waitFor({ state: 'visible', timeout: 10_000 })
+  await frame.locator('button[aria-label="View options"]:visible, button[aria-label="视图选项"]:visible')
+    .first().waitFor({ state: 'visible', timeout: 10_000 })
+  await frame.locator('button[aria-label="Add workspace"]:visible, button[aria-label="添加工作区"]:visible')
+    .first().waitFor({ state: 'visible', timeout: 10_000 })
 
-  // The left host bar's remote-settings action opens DSH's settings dialog
-  // inside the pane even though the native sidebar is hidden.
-  const settingsAction = page.locator('[data-device-mesh-remote-settings]')
-  await settingsAction.waitFor({ state: 'visible', timeout: 10_000 })
-  await settingsAction.click()
+  const iframeBox = await page.locator('.dm-remote-pane-frame').boundingBox()
+  const barBox = await bar.boundingBox()
+  assert.ok(iframeBox)
+  assert.ok(barBox)
+  const newSessionTop = await frame.evaluate(() => {
+    const row = document.querySelector('[class$="_newSessionRow"]')
+    return row instanceof HTMLElement ? row.getBoundingClientRect().top : -1
+  })
+  assert.ok(newSessionTop >= 0, 'the remote New Session row exists')
+  assert.ok(newSessionTop + iframeBox.y >= barBox.y + barBox.height - 2,
+    `the host selector must end above the remote New Session row: ${JSON.stringify({ newSessionTop, iframeTop: iframeBox.y, barBox })}`)
+  await page.screenshot({ path: '.test/e2e/evidence/host-context-remote.png', fullPage: false }).catch(() => undefined)
+
+  // Native settings in the remote shell (the account menu is part of that shell).
+  const accountMenu = frame
+    .locator('button[aria-label="Account menu"], button[aria-label="账号菜单"]')
+    .first()
+  await accountMenu.waitFor({ state: 'visible', timeout: 10_000 })
+  await accountMenu.evaluate((button) => { (button as HTMLElement).click() })
+  await frame.getByRole('menuitem', { name: /^(Settings|设置)$/u }).first()
+    .click({ timeout: 10_000 })
   const settingsDialog = frame.locator('[data-shortcut-modal="settings"]')
   await settingsDialog.waitFor({ state: 'visible', timeout: 20_000 })
   await settingsDialog.locator('button[class$="_close"]').first().click()
@@ -279,12 +266,12 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
     await onboardingClose.waitFor({ state: 'detached', timeout: 5_000 })
   }
 
-  // Add workspace: the left host bar's action opens the remote directory
-  // picker; enter a remote path and confirm it. The daemon's own registry must
-  // then contain the new workspace, proving the action ran on the remote host.
-  const addWorkspaceAction = page.locator('[data-device-mesh-add-workspace]')
-  await addWorkspaceAction.waitFor({ state: 'visible', timeout: 10_000 })
-  await addWorkspaceAction.click()
+  // Add workspace through the remote shell's own native action.
+  const addWorkspace = frame
+    .locator('button[aria-label="Add workspace"]:visible, button[aria-label="添加工作区"]:visible')
+    .first()
+  await addWorkspace.waitFor({ state: 'visible', timeout: 10_000 })
+  await addWorkspace.click()
   const directoryDialog = frame.getByRole('dialog').filter({
     hasText: /Select Workspace Directory|选择工作区目录/u,
   })
@@ -309,79 +296,19 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
     return result.workspaces.some(workspace => workspace.path === addedPath) ? true : undefined
   }, 20_000, () => 'the remote host did not register the workspace added from the embedded UI')
 
-  // The embedded remote shell still renders its right-sidebar control. It must
-  // actually open the pane's right sidebar instead of doing nothing because the
-  // embed CSS hides the column.
-  const rightbarWidth = async (): Promise<number> => await frame.evaluate(() => {
-    const col = document.querySelector('[class$="_rightbarCol"]')
-    return col instanceof HTMLElement ? col.getBoundingClientRect().width : -1
-  })
-  await waitFor(async () => await frame.evaluate(
-    () => document.querySelector('[class$="_rightbarCol"]') !== null ? true : undefined,
-  ), 20_000, () => 'the embedded remote layout did not mount')
-  await frame.evaluate(() => {
-    document.querySelectorAll('[class*="_mask_"]').forEach((element) => { element.remove() })
-  })
-  assert.equal(await rightbarWidth(), 0, 'the remote right sidebar starts closed')
-  await waitFor(async () => await frame.evaluate(
-    () => document.querySelector('[data-sidebar-right-expand]') !== null ? true : undefined,
-  ), 10_000, () => 'the embedded remote UI did not render its right-sidebar control')
-  const clickedRightbar = await frame.evaluate(() => {
-    const button = document.querySelector('[data-sidebar-right-expand]')
-    if (!(button instanceof HTMLElement)) return false
-    button.click()
-    return true
-  })
-  assert.equal(clickedRightbar, true, 'the embedded remote UI must render its right-sidebar control')
-  await waitFor(async () => (await rightbarWidth()) > 0 ? true : undefined,
-    10_000, () => 'the remote right sidebar did not open after clicking its control')
-  await page.screenshot({ path: '.test/e2e/evidence/remote-pane.png', fullPage: false }).catch(() => undefined)
-
-  // macOS desktop hides the collapsed sidebar completely and moves the sidebar
-  // opener into the frame's window-chrome seat, over the centre column the pane
-  // covers. Regression: the pane used to paint above that seat (z-index 40 vs
-  // 15), so collapsing the sidebar left no visible way to open it again.
-  await page.evaluate(() => {
-    document.documentElement.dataset.platform = 'darwin'
-    document.documentElement.setAttribute('data-fullscreen', '')
-  })
-  await page.locator('[data-sidebar-toggle]').first().click()
-  await waitFor(async () => (await page.locator('[data-sidebar-opener]').count()) > 0 ? true : undefined,
-    10_000, () => 'the collapsed macOS sidebar did not mount its opener')
-  // Bounds follow the centre column on the pane's own 500ms tick; wait for the
-  // pane to reach the collapsed edge before judging what is on top.
-  const paneLeft = async (): Promise<number> => await page.evaluate(() => {
-    const pane = document.querySelector<HTMLElement>('[data-device-mesh-remote-pane]')
-    return pane === null ? -1 : pane.getBoundingClientRect().left
-  })
-  await waitFor(async () => (await paneLeft()) < 1 ? true : undefined,
-    5_000, () => 'the remote pane did not expand over the collapsed sidebar')
-  const openerHit = await page.evaluate(() => {
-    const opener = document.querySelector('[data-sidebar-opener]')
-    if (!(opener instanceof HTMLElement)) return 'missing'
-    const rect = opener.getBoundingClientRect()
-    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
-    return hit === null ? 'none' : `${hit.tagName}.${typeof (hit as HTMLElement).className === 'string' ? (hit as HTMLElement).className : ''}`
-  })
-  assert.ok(!openerHit.includes('dm-remote-pane'), `the remote pane covers the sidebar opener: ${openerHit}`)
-  await page.locator('[data-sidebar-opener]').click({ timeout: 5_000 })
-  const sidebarWidth = async (): Promise<number> => await page.evaluate(() => {
-    const column = document.querySelector<HTMLElement>('[class$="_sidebarCol"]')
-    return column?.getBoundingClientRect().width ?? 0
-  })
-  await waitFor(async () => (await sidebarWidth()) > 100 ? true : undefined,
-    5_000, () => 'the sidebar opener did not reopen the sidebar over the remote pane')
-  await page.evaluate(() => {
-    delete document.documentElement.dataset.platform
-    document.documentElement.removeAttribute('data-fullscreen')
-  })
-
-  // Switch back to this host: the native browser must return.
-  await page.locator('[data-device-mesh-host-toggle]').click()
+  // Return to This device from the same always-present host selector.
+  await bar.locator('[data-device-mesh-host-toggle]').click()
   await page.locator('[data-dm-host-id="local"]').click()
-  await waitFor(async () => (await headerVisible()) ? true : undefined,
-    10_000, () => 'native workspace header did not return for the local host')
-  assert.equal(await remote.isVisible().catch(() => false), false, 'the remote mirror must be hidden in local mode')
+  await waitFor(async () => (await root.getAttribute('data-dm-context-hidden')) === null ? true : undefined,
+    15_000, () => 'switching back to This device did not restore the local shell')
+  assert.equal(await pane.isVisible().catch(() => false), false, 'the remote pane hides in local context')
+  assert.equal(await bar.evaluate(element => element.classList.contains('dm-host-context-bar')), false)
+  assert.equal(await headerVisible(), true, 'the local workspace header returns with the local shell')
+  assert.equal(await page.evaluate(() => {
+    const hostBar = document.querySelector('[data-device-mesh-host-bar]')
+    const row = hostBar?.nextElementSibling
+    return row instanceof HTMLElement && row.className.includes('newSessionRow')
+  }), true, 'the restored host selector sits above local New Session again')
 
   // First top-level portal load must not race the daemon's cold DSH cookie:
   // a 4xx/5xx asset burst leaves the shell stuck on "plugin load failed" until
@@ -405,26 +332,6 @@ test('switching to a remote host mirrors its workspaces in the sidebar', { timeo
   } finally {
     await fresh.close().catch(() => undefined)
   }
-
-  // New Session from the remote mirror: the workspace row's + asks the remote
-  // shell to create a blank Session; the mirrored listing must pick it up.
-  await page.locator('[data-device-mesh-host-toggle]').click()
-  await page.locator(`[data-dm-host-id="${device.deviceId}"]`).click()
-  await remote.waitFor({ state: 'visible', timeout: 20_000 })
-  // A known seeded workspace rather than a positional row: adding a workspace
-  // above changes the mirror's order.
-  const emptyWorkspace = page.locator('[data-dm-remote-workspace][title="Remote Workspace 0"]')
-  await emptyWorkspace.waitFor({ state: 'visible', timeout: 20_000 })
-  const sessionsBefore = await page.locator('[data-dm-remote-session]').count()
-  await emptyWorkspace.hover()
-  await emptyWorkspace.locator('.dm-remote-new-btn').click()
-  await page.waitForTimeout(4_500)
-  if (await emptyWorkspace.getAttribute('aria-expanded') !== 'true') await emptyWorkspace.click()
-  await waitFor(
-    async () => (await page.locator('[data-dm-remote-session]').count()) > sessionsBefore,
-    10_000,
-    () => 'the new remote Session did not appear in the sidebar',
-  )
 
   assert.deepEqual(failures, [], `the sidebar reported runtime errors: ${failures.join(' | ')}`)
 })

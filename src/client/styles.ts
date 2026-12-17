@@ -568,6 +568,26 @@ textarea.dm-input { resize: vertical; min-height: 72px; }
   padding-top: 6px;
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
+/* A remote host takes over the window. Keeping the local shell mounted under
+   the pane preserves drafts; hiding it also stops local shortcuts and clicks. */
+#root[data-dm-context-hidden] { display: none !important; }
+/* The host selector is controller chrome, lifted above the full-window remote
+   iframe and placed between the remote logo row (60px) and New Session. */
+.dm-sidebar-host.dm-host-context-bar {
+  position: fixed;
+  top: 66px;
+  left: 0;
+  width: 280px;
+  height: 76px;
+  margin: 0;
+  padding: 6px 8px 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  z-index: 2147483000;
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
+  border-top: 0;
+}
+.dm-sidebar-host.dm-host-context-bar .dm-sidebar-host-view { display: none !important; }
 .dm-sidebar-host-head {
   display: flex;
   align-items: center;

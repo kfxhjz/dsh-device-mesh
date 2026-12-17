@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.1.14 - 2026-12-17
+
+### Changed
+
+- The host selector now uses an app-wide context switch. It sits directly above
+  **New Session**; selecting an online remote host makes the whole DSH shell use
+  that host's native UI (sidebar, workspace header actions, settings, sessions
+  and plugins) in a full-window portal iframe, while the local shell is hidden
+  and inert but still mounted. **This device** restores it. The normal path no
+  longer uses the controller-side workspace mirror or the add-workspace /
+  remote-settings message bridge; the mirror remains only as a fallback when the
+  portal iframe cannot be embedded.
+
 ## 0.1.13 - 2026-12-17
 
 ### Fixed

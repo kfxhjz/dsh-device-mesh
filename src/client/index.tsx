@@ -15,6 +15,7 @@ import { DevicesPanel } from './devices-panel.js'
 import { PendingPairingOverlay } from './pairing.js'
 import { getMeshSnapshot, meshApi, useMeshSnapshot } from './api.js'
 import { mountSidebarHost } from './sidebar-host.js'
+import { setSelectedHost } from './host-store.js'
 import type { UiChild } from './ui.js'
 import { DeviceMeshGlyph, el, navigatePortalWindow, openBlankPortalWindow, openExternalBrowser, openPortalWindow } from './ui.js'
 import type { RemotePaneStrings } from './remote-pane.js'
@@ -234,8 +235,11 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     inject: () => ({
       openRemoteTab: openRemoteInShell,
-      openRemotePane: (deviceId: string, deviceName: string, url: string, sessionId?: string): boolean =>
-        showRemotePane(deviceId, deviceName, url, sessionId, remotePaneStrings()),
+      openRemotePane: (deviceId: string, deviceName: string, url: string, sessionId?: string): boolean => {
+        const opened = showRemotePane(deviceId, deviceName, url, sessionId, remotePaneStrings())
+        if (opened) setSelectedHost(deviceId)
+        return opened
+      },
     }),
   }, DevicesPanel))
 

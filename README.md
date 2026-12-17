@@ -13,7 +13,7 @@ one-time pairing, any paired device can open another device's full DSH Web UI �
 conversations, approvals, terminal, files and settings — as if you were sitting
 in front of it.
 
-> Status: developer preview (`v0.1.13`), targeting DSH `0.3.0-rc.2`.
+> Status: developer preview (`v0.1.14`), targeting DSH `0.3.0-rc.2`.
 > Design and security model: [docs/DESIGN.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/DESIGN.md).
 > Wire protocol: [docs/PROTOCOL.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/PROTOCOL.md).
 
@@ -34,11 +34,12 @@ on the operating system.
 
 ## Screenshots
 
-The sidebar host switcher lists this host plus paired remotes; selecting a remote
-mirrors its workspaces and sessions (marked **Remote**) while the local tree stays
-intact, and any row opens the full remote UI through the portal.
+The host selector sits directly above **New Session**. Selecting a paired remote
+hands the whole DSH shell to that host through the loopback portal: its own
+sidebar, workspaces, conversations, settings and plugins. Selecting **This
+device** returns to the local shell with its state intact.
 
-![Host switcher and remote workspace mirror](https://raw.githubusercontent.com/kfxhjz/dsh-device-mesh/main/docs/assets/sidebar-remote-hosts.png)
+![Host selector above New Session and the remote host's shell](https://raw.githubusercontent.com/kfxhjz/dsh-device-mesh/main/docs/assets/host-context-remote.png)
 
 ![The paired device's DSH Web UI opened through the loopback portal](https://raw.githubusercontent.com/kfxhjz/dsh-device-mesh/main/docs/assets/remote-portal-ui.png)
 
@@ -61,15 +62,12 @@ device profile.
 - **Revocation and audit** — revoke any paired device at any time; pairing,
   connection, revocation and portal-open events are written to an audit log
   without message contents or secrets.
-- **Local and remote are clearly separated** — a **host switcher above
-  Workspaces** shows the current host; selecting a paired host replaces the
-  workspace region with a remote mirror (host name, status, workspaces and
-  sessions), and selecting this host restores the native local tree. The
-  mirror has its own **View options** (group by workspace or one list, order by
-  recent activity or title, hide/show/only archived), a **New session** (`+`)
-  action on each remote workspace row, and per-session
-  **Archive / Unarchive** actions, while the **Devices** panel remains the
-  management surface for pairing and devices.
+- **Local and remote are clearly separated** — a **host selector above New
+  Session** shows the current host. Selecting a paired host takes over the
+  whole DSH shell with that host's own native UI and configuration; selecting
+  **This device** restores the local shell without unmounting it. The host
+  selector stays above the remote sidebar, while the **Devices** panel remains
+  the local management surface for pairing and devices.
 - **Compressed remote history** — large `/api/remote.mux` WebSocket messages
   (session history snapshots, streamed output) are gzipped end to end across the
   Mesh when both ends support it, so opening a large Session is not limited by
@@ -239,7 +237,7 @@ reserved `desktop` profile:
 
 If your app is installed elsewhere, substitute the equivalent bundled CLI path.
 Quit and reopen DSH Desktop. The sidebar should now show a **Devices** entry (with an online-device
-count); a **host switcher** sits in the sidebar directly above **Workspaces**, showing the current host name and, on click, paired remotes plus **Add host**, while the panel follows the selected host. **Add host**
+count); a **host selector** sits directly above **New Session**, showing the current host name and, on click, paired remotes plus **Add host**. Selecting a connected remote host replaces the whole DSH shell with that host's UI; **This device** restores the local one. **Add host**
 (direct connection, remote SSH marked as planned, or paste a pairing link);
 you can also confirm the plugin under **Settings → Plugins**.
 
@@ -329,23 +327,18 @@ the pending request automatically.
 
 ### Open the remote control
 
-- **Devices → Paired devices → Open remote control** opens the daemon's complete
-  DSH Web UI. On the Web profile it renders in an iframe over the local center
-  column (`http://127.0.0.1:<random port>/`), so the local sidebar stays usable
-  and no remote credential reaches the browser. The same center-column surface
-  is used in the Desktop shell: the portal cookie is `SameSite=None; Secure`, and
-  the response is a bootstrap page that lets the cross-site `dsh-app:` iframe
-  acquire it. The controller's left host mirror is the single workspace list;
-  the remote shell's native left sidebar is hidden inside the portal so it does
-  not duplicate that list. The host bar above the mirror exposes **Add
-  workspace** and **Remote settings** actions; they run in the remote shell
-  through the pane's message bridge, so those actions work without a second
-  sidebar. Its Session is selected from `?dm-session=`. Right-sidebar Browser
-  tab and the system browser remain fallbacks.
-- The **host switcher above Workspaces** mirrors the selected daemon's
-  workspaces and sessions (marked with a **Remote** badge); opening a row starts
-  the same portal. A listing is capped at 200 sessions across at most 100
-  workspaces so it fits one encrypted message, and says so when it was trimmed.
+- **Select a host in the selector above New Session** to switch the whole DSH
+  shell to that device. Its native sidebar, workspace header (search, view
+  options, add workspace), sessions, settings and plugins replace the local
+  ones. The portal iframe covers the window from `http://127.0.0.1:<random port>/`
+  and no remote credential reaches the browser; the cookie is
+  `SameSite=None; Secure` for the Desktop shell's `dsh-app:` iframe. **Devices →
+  Paired devices → Open remote control** enters the same host context. The
+  controller's host selector stays above the remote sidebar's New Session row,
+  and **This device** returns to the local shell (still mounted, so drafts and
+  state survive). Right-sidebar Browser tab and the system browser remain
+  fallbacks. **This device** — the local **Devices** panel is where pairing and
+  device management live.
 - GUI assets are content-addressed and cached under `$DSH_HOME/device-mesh/portal-cache`;
   reopening the same remote build skips the multi-megabyte plugin download.
 - The portal is owner-level control of the peer. Anyone who can reach that
@@ -497,7 +490,7 @@ Directory layout:
 src/shared/   wire types, transport and session interfaces (no Node dependencies)
 src/host/     host plugin: Noise/channel/session, transports, store, pairing,
               workspaces, portals, DSH wiring
-src/client/   Web client plugin: host switcher, sidebar workspace mirror, Devices panel, pairing QR
+src/client/   Web client plugin: host selector/context, Devices panel, pairing QR
 scripts/      build and development scripts
 docs/         design, protocol, development guide and ADRs
 test/         unit, transport and end-to-end suites
@@ -512,9 +505,10 @@ baseline modules must stay external.
 ## Known limitations and roadmap
 
 - **The MVP remote control is a portal.** It reverse-proxies the peer's complete
-  DSH Web UI over the mesh. Remote workspaces are mirrored in the sidebar under
-  Devices panel, but a **native workspace-row badge** needs an upstream
-  `ui-workspace` slot (see [docs/DESIGN.md §8.3](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/DESIGN.md#83-local-vs-remote-workspaces));
+  DSH Web UI over the mesh. Selecting a remote host gives the whole DSH shell to
+  that host; the local **Devices** panel remains the controller's pairing and
+  management surface. The older in-sidebar mirror is only a fallback when the
+  portal iframe cannot be embedded (see [docs/DESIGN.md §8.3](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/DESIGN.md#83-host-as-the-app-wide-context)).
   DSH core is not modified in this MVP.
 - **Native RPC control is Phase 2.** Driving remote sessions directly from the
   local UI (list sessions, send prompts, answer approvals, attach a terminal)

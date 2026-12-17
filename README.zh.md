@@ -10,7 +10,7 @@
 
 把多台 **DeepSeek Harness (DSH)** 设备配成一个设备网格。配对一次之后，任意一台已配对设备都可以打开另一台设备的完整 DSH Web UI——对话、审批、终端、文件和设置——就像坐在那台机器前一样。
 
-> 状态：开发者预览（`v0.1.13`），面向 DSH `0.3.0-rc.2`。
+> 状态：开发者预览（`v0.1.14`），面向 DSH `0.3.0-rc.2`。
 > 架构与安全模型：[docs/zh/DESIGN.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/DESIGN.zh.md)。
 > 线上协议：[docs/zh/PROTOCOL.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/PROTOCOL.zh.md)。
 
@@ -25,9 +25,9 @@ DSH 设备网格是一个第三方 DSH 插件（host 插件 + Web client 插件�
 
 ## 界面截图
 
-侧边栏的 host 切换器会列出本机与已配对远端；选择远端后，工作区区域会镜像对方的 workspaces 与 sessions（带 **Remote** 标记），本机目录树保持不变，任意一行都可以通过 portal 打开完整的远端 UI。
+主机选择器位于「新会话」正上方。选择已配对远端后，整个 DSH 界面会通过回环 portal 切换为该主机自己的界面：侧栏、工作区、会话、设置与插件都来自远端；选择「本机」即可恢复本地界面，本地状态不会卸载丢失。
 
-![Host 切换器与远端工作区镜像](https://raw.githubusercontent.com/kfxhjz/dsh-device-mesh/main/docs/assets/sidebar-remote-hosts.png)
+![新会话上方的主机选择器与远端主机界面](https://raw.githubusercontent.com/kfxhjz/dsh-device-mesh/main/docs/assets/host-context-remote.png)
 
 ![通过本机 portal 打开的、对端设备的 DSH Web UI](https://raw.githubusercontent.com/kfxhjz/dsh-device-mesh/main/docs/assets/remote-portal-ui.png)
 
@@ -41,7 +41,7 @@ DSH 设备网格是一个第三方 DSH 插件（host 插件 + Web client 插件�
 - **显式本机确认**——被控端显示主控端名称、平台和 6 位 SAS 指纹（`123-456`），等待本机用户决定。
 - **端到端加密**——`Noise_NK_25519_ChaChaPoly_SHA256`、钉扎设备公钥、一次性配对令牌、逐设备授权。
 - **撤销与审计**——随时撤销任意已配对设备；配对、连接、撤销和 portal 打开事件会写入审计日志，不包含消息内容或密钥。
-- **本地 / 远程清晰区分**——左栏「工作区」上方的**主机切换器**显示当前主机；选中已配对主机时，工作区区域切换为远程镜像（主机名、状态、工作区与会话），切回本机即恢复原生本地列表。镜像自带**视图选项**（按工作区/单列表分组、按最近更新/标题排序、隐藏/显示/仅显示已归档）、每个远程工作区行的**新建会话**（`+`）以及逐会话的**归档 / 取消归档**，**远程设备**面板继续负责配对与设备管理。
+- **本地 / 远程清晰区分**——**新会话上方的主机选择器**显示当前主机。选中已配对主机时，整个 DSH 界面切换为该主机自己的原生界面和配置；选择「本机」会恢复本地界面，本机界面只是隐藏而不会卸载。主机选择器会一直留在远端侧栏的「新会话」上方，**远程设备**面板继续负责本机的配对与设备管理。
 - **压缩远程历史**——portal 的 `/api/remote.mux` WebSocket 消息（会话历史快照、流式输出）在两端都支持时会在网格内端到端 gzip，打开大会话不再直接搬运多 MB 的明文 JSON。
 
 ## 设备矩阵
@@ -176,7 +176,7 @@ npm test             # 可选：单元与传输测试
   plugin --profile desktop add "$PWD"
 ```
 
-如果应用安装在别的位置，请换成对应的内置 CLI 路径。退出并重新打开 DSH 桌面版。左栏应出现**远程设备**入口（带在线设备数）；左栏「工作区」上方会出现**主机**切换器，直接显示当前主机名（默认本机），点击可切到已配对主机并有**添加主机**（直接连接、远程 SSH（计划中）、粘贴配对链接），面板跟随所选主机；也可以在**设置 → 插件**里确认插件已加载。
+如果应用安装在别的位置，请换成对应的内置 CLI 路径。退出并重新打开 DSH 桌面版。左栏应出现**远程设备**入口（带在线设备数）；「新会话」上方会出现**主机**选择器，直接显示当前主机名（默认本机），点击可切到已配对主机并有**添加主机**（直接连接、远程 SSH（计划中）、粘贴配对链接）。选择已连接的远端主机后，整个界面会切换为该主机的 UI；选择「本机」恢复本地界面。也可以在**设置 → 插件**里确认插件已加载。
 
 ### 3. Linux 桌面版（设备 A）
 
@@ -240,8 +240,8 @@ dsh plugin --profile <profile> add "$PWD"
 
 ### 打开远程控制
 
-- **远程设备 → 已配对设备 → 打开远程控制**会打开被控端完整的 DSH Web UI。Web 版在本地中间栏上方以 iframe 呈现（由回环 portal `http://127.0.0.1:<随机端口>/` 提供），本地左栏仍可使用，浏览器不持有远端凭据；桌面版同样是中间栏 iframe，portal cookie 使用 `SameSite=None; Secure`，由同源 bootstrap 页面完成跨站 cookie 获取。控制端左栏的主机切换器下方始终是唯一的工作区列表；被控端原生左侧栏在嵌入时隐藏，避免重复。主机栏提供**添加工作区**和**远程设置**按钮，通过面板的消息桥在远端 shell 里执行，所以不需要第二份侧栏也能管理远程工作区与设置。
-- **左栏「工作区」上方的 host 切换器**会镜像所选被控端的工作区和会话，并带**远程**徽标；点开任意一项会启动同一个 portal。列表最多包含 100 个工作区、200 个会话，超出时会显示截断提示。
+- **在「新会话」上方的主机选择器里选择远端**，整个 DSH 界面会切换为该主机的原生 UI：侧栏、工作区标题栏（搜索、视图选项、添加工作区）、会话、设置和插件都来自远端。portal iframe 以全窗口方式加载 `http://127.0.0.1:<随机端口>/`，浏览器不持有远端凭据；桌面版 `dsh-app:` iframe 的 cookie 使用 `SameSite=None; Secure`。**远程设备 → 已配对设备 → 打开远程控制** 也会进入同一个主机上下文。控制端的主机选择器一直留在远端侧栏「新会话」上方；选择「本机」会恢复本地界面，本机界面仍保持挂载，草稿和状态不会丢失。右侧栏浏览器标签页和系统浏览器仍作为回退。
+- **读取主机状态与配对管理** 仍由本机的**远程设备**面板负责；进入远端上下文后，面板里看到的是远端 DSH 自己的界面。
 - portal 是对被控端的 owner 级控制。任何能访问该浏览器标签页的人都能操作远端 DSH。用完请关闭标签页；portal 默认在空闲 30 分钟后关闭。
 
 ### 直连还是中继
@@ -326,7 +326,7 @@ npm run test:e2e       # 两个真实 `dsh web` 实例（见下）
 ```text
 src/shared/   线上协议类型、传输与会话接口（无 Node 依赖）
 src/host/     host 插件：Noise/通道/会话、传输、存储、配对、工作区、portal、DSH 装配
-src/client/   Web client 插件：主机切换器、侧栏工作区镜像、设备面板、配对二维码
+src/client/   Web client 插件：主机选择器/上下文切换、设备面板、配对二维码
 scripts/      构建与开发脚本
 docs/         设计、协议、开发指南与 ADR
 test/         单元、传输与端到端测试
@@ -336,7 +336,7 @@ test/         单元、传输与端到端测试
 
 ## 已知限制与路线图
 
-- **MVP 的远程控制是一个 portal。** 它把被控端完整的 DSH Web UI 经网格反向代理过来。远程工作区已镜像在左栏主机切换器下，但**原生工作区行徽标**需要 DSH 上游 `ui-workspace` 增加一个 slot（见 [docs/zh/DESIGN.zh.md §8.3](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/DESIGN.zh.md#83-本地--远程工作区)）；本 MVP 不修改 DSH 核心。
+- **MVP 的远程控制是一个 portal。** 它把被控端完整的 DSH Web UI 经网格反向代理过来。选中远端主机后，整个 DSH 界面交给该主机自己的原生 UI；本机的**远程设备**面板仍负责配对与管理。旧版的侧栏镜像只在 portal iframe 无法嵌入时作为回退（见 [docs/zh/DESIGN.zh.md §8.3](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/DESIGN.zh.md#83-主机级上下文)）；本 MVP 不修改 DSH 核心。
 - **原生 RPC 控制是第二阶段。** 在本地 UI 内直接驱动远端会话（列会话、发 prompt、处理审批、attach 终端）已有设计但尚未实现。见 [docs/zh/development.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/development.zh.md) 与 [ADR 0001](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/adr/0001-remote-control-in-dsh.zh.md)。
 - **未验证的 UI 路径。** 桌面 Electron 中「新窗口打开 portal / 右侧栏打开」需要安装后人工目视确认。真机摄像头扫码尚未测试；目前没有移动端（Android / iOS / 鸿蒙）构建。
 - **不做文件、剪贴板或屏幕串流。** 不做多跳/级联，也不与 Paseo 原生协议互通——只复用 paseo-relay 的路由。

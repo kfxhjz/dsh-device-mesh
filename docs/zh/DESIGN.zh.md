@@ -2,7 +2,7 @@
 
 [English](../DESIGN.md) | 简体中文
 
-状态：**开发者预览**（插件 `0.1.13`，面向 DSH `0.3.0-rc.2`）。线路契约以
+状态：**开发者预览**（插件 `0.1.14`，面向 DSH `0.3.0-rc.2`）。线路契约以
 [PROTOCOL.zh.md](PROTOCOL.zh.md) 为准；本文解释为什么这样设计、边界在哪里、后续
 怎么走。
 
@@ -32,7 +32,7 @@ daemon**）的 DSH。
 | 内网/Tailscale 与公网 | direct 与 relay 两种可替换传输，之上是同一套端到端加密会话。 |
 | 扫码配对 | 带签名的一次性二维码/链接，加本机确认与六位 SAS。 |
 | 安全性对齐 Paseo 远程控制 | Noise NK、公钥钉扎、一次性令牌、逐设备授权、撤销与审计。 |
-| 本地/远程清晰区分 | 在原生「工作区」区块正上方注入主机切换器，直接显示当前主机名，点击列出本机与已配对主机及添加主机，Devices 面板跟随所选主机并显示当前主机卡片。远程行带「远程」徽标并打开远程控制。添加主机是一个扫码/粘贴配对对话框。 |
+| 本地/远程清晰区分 | 在原生「新会话」正上方注入主机选择器，显示当前主机名，点击列出本机与已配对主机及添加主机。切换远端主机后整个 DSH 界面使用该主机的原生 UI；Devices 面板仍负责本机的配对与管理。添加主机是一个扫码/粘贴配对对话框。 |
 
 v1 的非目标：文件/剪贴板同步、屏幕串流、多跳中继、与 Paseo 原生协议互通，以及
 原生移动端 App。远程控制止于 portal 中的远端 DSH Web UI，而不是在 controller
@@ -181,11 +181,10 @@ WebSocket 消息（≥1 KiB）先 gzip，再交给 32 KiB 网格分块；接收�
 
 portal 属于 `control` scope；`view` 预留且审批时拒绝。iframe 携带
 `?dm-session=<id>&dm-embed=1`：portal 保存 id，远端这份插件在 shell 就绪后通过
-`uiWorkspace.openSession` 打开对应会话。`dm-embed=1` 隐藏远端 shell 的原生左侧栏和
-本插件重复的主机切换器、工作区镜像，控制端左栏的主机镜像因此是唯一的工作区列表。
-镜像的主机栏提供“添加工作区”和“远程设置”按钮，通过面板的消息桥调用远端 shell
-自己的控件，所以不用显示第二份侧栏也能添加工作区和打开设置。这是尽力而为，
-DSH UI 变化或远端 CSP 禁止注入的内联 script/style 时回退到远端首页。
+`uiWorkspace.openSession` 打开对应会话。`dm-embed=1` 隐藏远端页面里本插件自己的
+主机选择器和工作区镜像（避免嵌套切换器），并在远端「新会话」上方预留 76px 给控制端
+拥有的主机选择器覆盖条。远端原生侧栏、工作区标题栏按钮和设置保持可见，整个壳都由
+远端自己渲染。DSH UI 变化时这是尽力而为，回退到远端首页。
 
 ## 6. 数据与持久化
 
@@ -273,49 +272,36 @@ portal cookie；任一端的本机恶意软件不在威胁模型内；DSH 升级
 
 - keyed `main` 设备主面板；
 - 带待批准角标的 `sidebar.panellist` 入口；
-- 用于待批准配对的 `shell.overlay`。
+- 用于待批准配对的 `shell.overlay`；
+- 注入原生「新会话」上方的纯 DOM **主机选择器**（锚定哈希类名 `_newSessionRow`）。DSH 没有
+  对应 slot，React 替换这一行后会重新插入；56px rail 下它会隐藏，sidebar 面板入口仍可用。
 
-面板在可见时每 2.5 秒轮询 `POST /api/device-mesh`（`{ endpoint, payload }`），
-只承担管理职责：本机、配对二维码/链接、已配对设备状态与待批准请求；工作区不再在
-面板重复展示，统一由左栏主机切换器下的工作区区域呈现。打开远程控制时，在官方中间栏
-上方挂载 **iframe**（`data-device-mesh-remote-pane`）并指向回环 portal；这是
-`dsh-remote-workspace` 采用的设备工作区联邦模式：被控端渲染真实 GUI，本地左栏保持可用，
-不需要第二个窗口或第二份凭据。iframe 按中间栏的 bounding box 固定，不会盖住左栏。
-回退顺序：有 session surface 时用 `sidebarRight.openTab('browser', …)`；桌面 Host 用系统
-opener（`open`/`xdg-open`/`start`）；纯 Web 用可复用窗口 + portal 同源 bootstrap；最后
-直接 `window.open(portalUrl, '_blank', 'noopener,noreferrer')`，由 DSH 桌面主窗口转给
-`shell.openExternal`。原桌面壳在面板打开时没有右侧栏
-surface，因此 Host 用系统浏览器（`open`/`xdg-open`/`start`）打开能力 URL；纯 Web 则
-回退到一个可复用窗口，并通过 portal 的同源 bootstrap 完成 cookie 建立。
+面板在可见时每 2.5 秒轮询 `POST /api/device-mesh`，只承担本机管理职责：本机、配对
+二维码/链接、已配对设备状态与待批准请求。正常路径下不镜像远程工作区：选中在线远端后
+自动打开它的 portal，整个 DSH 壳让位给该主机。portal iframe
+（`data-device-mesh-remote-pane`）覆盖窗口；控制端壳（`#root`）保持挂载但隐藏并设为
+inert，所以本地草稿与订阅不会丢失。远端 pane 可见时，控制端主机选择器移到
+`document.body`，位于远端侧栏「新会话」上方；选择「本机」会隐藏 pane 并恢复本地壳。
+远端 A 切到远端 B 时，新 pane 可见前上下文保持展示。无法嵌入全窗口 portal 时仍回退到
+旧版只读镜像，但它在远端上下文激活时不会显示。
 
-### 8.3 本地 / 远程工作区
+### 8.3 主机级上下文
 
-DSH 原生 `sidebar.workspaces` 是被 `ui-workspace` 独占的 single 槽，工作区行没有
-第三方 slot，插件无法在不替换整棵树的情况下向原生列表注入远程行。
+选择主机是切换整个 DSH 上下文，而不是过滤本地工作区列表。主机选择器位于
+「新会话」上方，列出本机和可控制的已配对远端及实时状态；**添加主机**仍在此菜单。
 
-- **MVP（零上游改动）**：左栏「工作区」上方的**主机切换器**显示当前主机，下拉列出本机、
-  已配对主机及实时状态。选中远程主机时：原生工作区浏览器被隐藏（`dm-remote-mode`），
-  同一区域渲染**远程镜像**——主机名、状态、刷新/管理/打开远程控制，以及该主机的
-  工作区与会话；点击任意一项打开该设备的 portal。选中远程主机期间，镜像每 5 秒向
-  该设备重新请求一次工作区列表，running / awaiting / unread 状态跟随 daemon 更新；
-  运行中的会话显示与原生树一致的转圈指示。加载、空、离线、连接中、错误均有明确
-  状态；切回本机立即恢复原生列表。远程行绝不伪装成本地行。镜像自带**视图选项**
-  （按工作区/单列表分组、按最近更新/标题排序、隐藏/显示/仅显示已归档，按设备
-  记忆）、每个工作区行的**新建会话**，以及逐会话的**归档 / 取消归档**——归档通过
-  `session.archive` RPC 调用 daemon 的 `workspaceRegistry`，本地与远程视图立即
-  一致。新建会话不是新的 Mesh RPC：controller 在 portal URL 中带
-  `dm-new-session` 和请求 id，远端这份插件调用 shell 原生的
-  `uiWorkspace.startSession(workspaceId)`；URL/sessionStorage 与重试 postMessage
-  两条路径共享请求 id，最多只创建一个会话。Devices 面板仍负责配对与
-  管理。**添加主机**对齐 Paseo：直接连接、粘贴配对链接、远程 SSH（在 SSH 传输实现前
-  标注计划中）。
-- **上游边界（Phase 2）**：最终形态是在 `ui-workspace` 增加一个
-  `sidebar.workspace.row.trailing` 槽（约 30 行），让插件在原生工作区行上渲染设备
-  徽标；届时两种 scope 都可使用原生树。明确不采用整块替换 `sidebar.workspaces`：
-  那会复制核心渲染并在 DSH 升级时频繁崩坏。
-
-这条边界是有意为之：MVP 不碰 DSH 就能完整工作，上游 patch 只是渲染增强，不是协议
-依赖。
+- 选中在线的远端主机时，会自动打开它的 portal。portal iframe 覆盖整个窗口，渲染该
+  主机自己的 DSH 界面：原生侧栏、工作区标题栏（搜索、视图选项、添加工作区）、设置、
+  会话和插件。这条正常路径不再显示控制端镜像，所以没有重复侧栏，也不需要维护消息桥。
+  控制端壳（`#root`）只是隐藏并设为 inert，仍保持挂载，本地草稿与订阅不会丢失；选择
+  **本机**会隐藏 pane 并恢复本地壳。
+- 控制端拥有的主机选择器在远端 pane 可见时移到 `document.body`，夹在远端 logo 行与
+  「新会话」之间；embed 样式精确预留 76px 高的条带。远端 A 切到远端 B 时，新 pane
+  加载完成前上下文保持展示。
+- **回退**：如果全窗口 portal 无法嵌入，仍可使用旧版只读镜像；上下文激活时隐藏其
+  添加工作区/设置按钮。离线或连接中的主机保持本地壳，并显示镜像的状态/重连卡片。
+- 这条正常路径不需要改 `ui-workspace`。镜像回退仍通过原生 Workspaces 区块附近的
+  注入实现；将来 DSH 改变这些哈希类名时回退会自动隐藏，Devices 面板仍是管理入口。
 
 ## 9. 平台矩阵
 

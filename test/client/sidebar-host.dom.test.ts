@@ -287,12 +287,13 @@ test('the remote host bar offers add-workspace and remote-settings actions', asy
 
     addWorkspace.click()
     settings.click()
-    assert.equal(actions.length, 2)
-    assert.equal(actions[0]?.deviceId, 'dm_remote')
-    assert.equal(actions[0]?.action?.action, 'add-workspace')
-    assert.equal(actions[1]?.action?.action, 'open-settings')
-    assert.ok((actions[0]?.action?.requestId.length ?? 0) > 0)
-    assert.notEqual(actions[0]?.action?.requestId, actions[1]?.action?.requestId)
+    const actionCalls = actions.filter(call => call.action !== undefined)
+    assert.equal(actionCalls.length, 2)
+    assert.equal(actionCalls[0]?.deviceId, 'dm_remote')
+    assert.equal(actionCalls[0]?.action?.action, 'add-workspace')
+    assert.equal(actionCalls[1]?.action?.action, 'open-settings')
+    assert.ok((actionCalls[0]?.action?.requestId.length ?? 0) > 0)
+    assert.notEqual(actionCalls[0]?.action?.requestId, actionCalls[1]?.action?.requestId)
   } finally {
     teardown()
   }
@@ -415,8 +416,9 @@ test('remote mirror view options expose archived sessions and archive actions', 
     })
 
     // Clicking an archived row explains instead of opening the remote pane.
+    const openedBeforeArchived = opened.length
     archivedRow.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event)
-    assert.deepEqual(opened, [], 'archived rows are not openable')
+    assert.equal(opened.length, openedBeforeArchived, 'archived rows are not openable')
     const notice = document.querySelector('.dm-remote-notice')
     assert.ok(notice)
     assert.match(notice.textContent ?? '', /remote\.archivedOpenBlocked/u)
@@ -474,6 +476,42 @@ test('remote pane strips dm-embed for external URLs and reloads when portal orig
     assert.match(iframe.src, /^http:\/\/127\.0\.0\.1:42222\//u, 'new portal port must reload iframe')
   } finally {
     disposeRemotePane()
+  }
+})
+
+test('a visible remote pane takes over the shell and lifts the host selector above New Session', async () => {
+  setupDom()
+  setSelectedHost('dm_remote')
+  await refreshMeshState()
+  document.body.innerHTML = '<div id="root"><div class="native-root"><div class="x_newSessionRow"></div><div class="sectionHeader">Workspaces</div></div><div class="x_centerCol"></div></div>'
+  const teardown = mountSidebarHost({
+    t: (key: string) => key,
+    openDevices: () => {},
+    openPortal: () => {},
+    connectDevice: () => {},
+  })
+  try {
+    const root = document.getElementById('root')
+    const row = document.querySelector('.x_newSessionRow')
+    const bar = document.querySelector<HTMLElement>('[data-device-mesh-host-bar]')
+    assert.ok(root)
+    assert.ok(row)
+    assert.ok(bar)
+    assert.equal(bar.nextElementSibling, row, 'local mode puts the host selector above New Session')
+
+    assert.equal(showRemotePane('dm_remote', 'Studio', 'http://127.0.0.1:41111/?token=t1'), true)
+    assert.equal(root.getAttribute('data-dm-context-hidden'), '', 'the local shell hides, not unmounts')
+    assert.equal(root.hasAttribute('inert'), true)
+    assert.equal(bar.parentElement, document.body)
+    assert.equal(bar.classList.contains('dm-host-context-bar'), true)
+
+    disposeRemotePane()
+    assert.equal(root.hasAttribute('data-dm-context-hidden'), false)
+    assert.equal(bar.classList.contains('dm-host-context-bar'), false)
+    assert.equal(bar.nextElementSibling, row, 'closing the remote context restores the local sidebar')
+  } finally {
+    disposeRemotePane()
+    teardown()
   }
 })
 

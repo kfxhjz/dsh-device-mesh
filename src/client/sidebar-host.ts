@@ -12,7 +12,7 @@
  */
 import { getMeshSnapshot, meshApi, refreshMeshState, subscribeMesh } from './api.js'
 import { remoteRefreshDue } from './remote-status.js'
-import { hideRemotePane, remotePaneDevice, remotePaneSession } from './remote-pane.js'
+import { REMOTE_PANE_VISIBILITY_EVENT, hideRemotePane, remotePaneDevice, remotePaneSession } from './remote-pane.js'
 import { getSelectedHost, requestAddHost, setSelectedHost, subscribeHost } from './host-store.js'
 import type { MeshDeviceView, WorkspaceSummary } from '../shared/protocol.js'
 import type { RemoteNewSessionRequest, RemotePaneAction, RemotePaneActionRequest, Translate } from './types.js'
@@ -89,6 +89,11 @@ function findWorkspaceHeader(): HTMLElement | null {
   return null
 }
 
+/** The row above which the host selector sits, directly above New Session. */
+function findNewSessionRow(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('[class$="_newSessionRow"]')
+}
+
 function hostsOf(snapshot: ReturnType<typeof getMeshSnapshot>): { hosts: readonly HostView[]; selected: string } {
   const state = snapshot.state
   const selected = getSelectedHost()
@@ -152,6 +157,8 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   let menuOpen = false
   let viewMenuOpen = false
   let disposed = false
+  let hostContextActive = false
+  let contextOpenFor: string | null = null
   let remoteHost: string | null = null
   let remoteRequestedFor: string | null = null
   let lastRemoteRefreshAt = 0
@@ -1402,6 +1409,56 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     remoteRoot.style.maxHeight = `${Math.floor(available)}px`
   }
 
+  /** Put the one host selector above New Session, or over the remote pane. */
+  const placeHostBar = (overlay: boolean): void => {
+    if (bar === null) return
+    if (overlay) {
+      if (bar.parentElement !== document.body) document.body.append(bar)
+      bar.classList.add('dm-host-context-bar')
+      bar.hidden = false
+      return
+    }
+    bar.classList.remove('dm-host-context-bar')
+    const target = findNewSessionRow() ?? findWorkspaceHeader()
+    if (target === null || target.parentElement === null) return
+    if (bar.parentElement !== target.parentElement || bar.nextElementSibling !== target) {
+      target.parentElement.insertBefore(bar, target)
+    }
+  }
+
+  /**
+   * A visible remote pane takes over the whole DSH shell. Keep the local tree
+   * mounted (drafts and subscriptions survive) but inert underneath it, and
+   * lift the host selector out of that tree so it stays reachable above the
+   * remote sidebar's New Session row.
+   */
+  const syncContextLayout = (): void => {
+    if (disposed) return
+    // Keep the context up while another remote host is loading, so switching
+    // A→B never flashes the local shell underneath the outgoing pane.
+    const active = remoteHost !== null && remotePaneDevice() !== null
+    if (active !== hostContextActive) {
+      hostContextActive = active
+      const appRoot = document.getElementById('root')
+      if (active) {
+        placeHostBar(true)
+        if (appRoot !== null) {
+          appRoot.setAttribute('data-dm-context-hidden', '')
+          appRoot.setAttribute('inert', '')
+          appRoot.setAttribute('aria-hidden', 'true')
+        }
+      } else {
+        if (appRoot !== null) {
+          appRoot.removeAttribute('data-dm-context-hidden')
+          appRoot.removeAttribute('inert')
+          appRoot.removeAttribute('aria-hidden')
+        }
+        placeHostBar(false)
+      }
+    }
+    syncNativeMode()
+  }
+
   const syncNativeMode = (): void => {
     if (nativeRoot === null) return
     const active = remoteHost !== null
@@ -1409,7 +1466,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     // `dm-remote-mode` and would measure 0px, which made the next tick treat
     // the expanded sidebar as a rail and hide the whole mirror. The native
     // root keeps the sidebar width regardless of which children are visible.
-    const wide = nativeRoot.getBoundingClientRect().width > 80
+    const wide = hostContextActive || nativeRoot.getBoundingClientRect().width > 80
     nativeRoot.classList.toggle('dm-remote-mode', active)
     // The sidebar rail is 56px wide; the injected bar/mirror are wide-only.
     if (bar !== null) bar.hidden = !wide
@@ -1430,6 +1487,8 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       // controller-only peer this machine cannot open: fall back to this host
       // instead of keeping a stale or unusable scope.
       setSelectedHost('local')
+      contextOpenFor = null
+      hideRemotePane()
       return
     }
     renderBar(hosts, selected)
@@ -1437,6 +1496,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     const previous = remoteHost
     remoteHost = device === undefined ? null : device.deviceId
     if (remoteHost !== previous) {
+      contextOpenFor = null
       lastRemoteRefreshAt = 0
       remoteRefreshing = false
       remoteError = null
@@ -1471,6 +1531,22 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     }
     syncNativeMode()
     renderRemote(device)
+    syncContextLayout()
+    if (device === undefined) {
+      contextOpenFor = null
+    } else if (remotePaneDevice() === device.deviceId) {
+      contextOpenFor = device.deviceId
+    } else if (device.status === 'online' && !device.revoked && contextOpenFor !== device.deviceId) {
+      contextOpenFor = device.deviceId
+      const remembered = lastSession(device.deviceId)
+      const sessionId = remembered !== null
+        && findRemoteSession(device, remembered)?.archived !== true
+        ? remembered
+        : undefined
+      // Selecting a host is the context switch. A newly paired or restored
+      // selection reaches this path too, not only a click on the host menu.
+      options.openPortal(device.deviceId, sessionId)
+    }
     if (!suppressAutoRefresh && device !== undefined) refreshRemoteStatus(device)
     if (menuOpen && menu !== null) {
       const toggle = bar?.querySelector<HTMLElement>(`[${TOGGLE_ATTR}]`)
@@ -1503,6 +1579,9 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       const title = document.createElement('div')
       title.className = 'dm-sidebar-host-title'
       title.setAttribute('data-dm-host-title', '')
+      // Fallback controls for the mirror-only path (hosts whose portal cannot
+      // be embedded). The full-window remote context hides them with CSS and
+      // uses the remote shell's own native controls instead.
       const icon = (paths: readonly string[]): SVGSVGElement => {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
         svg.setAttribute('width', '14')
@@ -1565,21 +1644,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       view.setAttribute('aria-haspopup', 'menu')
       view.setAttribute('aria-expanded', 'false')
       view.hidden = true
-      const sliders = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-      sliders.setAttribute('width', '14')
-      sliders.setAttribute('height', '14')
-      sliders.setAttribute('viewBox', '0 0 24 24')
-      sliders.setAttribute('fill', 'none')
-      sliders.setAttribute('stroke', 'currentColor')
-      sliders.setAttribute('stroke-width', '1.8')
-      sliders.setAttribute('stroke-linecap', 'round')
-      sliders.setAttribute('aria-hidden', 'true')
-      for (const d of ['M4 7h10', 'M18 7h2', 'M4 17h2', 'M10 17h10', 'M14 5v4', 'M8 15v4']) {
-        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-        path.setAttribute('d', d)
-        sliders.append(path)
-      }
-      view.append(sliders)
+      view.append(icon(['M4 7h10', 'M18 7h2', 'M4 17h2', 'M10 17h10', 'M14 5v4', 'M8 15v4']))
       view.addEventListener('click', (event) => {
         event.stopPropagation()
         toggleViewMenu(view)
@@ -1597,7 +1662,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
         toggle.setAttribute('aria-expanded', String(menuOpen))
       })
       bar.append(head, toggle)
-      parent.insertBefore(bar, header)
+      placeHostBar(hostContextActive)
     }
     if (remoteRoot === null || !remoteRoot.isConnected) {
       remoteRoot = document.createElement('div')
@@ -1614,7 +1679,11 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     if (disposed) return
     const header = findWorkspaceHeader()
     if (header === null) return
-    if (bar === null || !bar.isConnected || remoteRoot === null || !remoteRoot.isConnected || nativeRoot !== header.parentElement) {
+    const anchor = findNewSessionRow() ?? header
+    const misplaced = bar !== null && !hostContextActive
+      && (bar.parentElement !== anchor.parentElement || bar.nextElementSibling !== anchor)
+    if (bar === null || !bar.isConnected || remoteRoot === null || !remoteRoot.isConnected
+      || nativeRoot !== header.parentElement || misplaced) {
       createNodes(header)
     }
     else {
@@ -1625,7 +1694,6 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
 
   const ensureStructure = (): void => {
     if (disposed) return
-    if (bar !== null && bar.isConnected && remoteRoot !== null && remoteRoot.isConnected && findWorkspaceHeader() !== null) return
     ensure()
   }
 
@@ -1645,6 +1713,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
         if (hostId === 'local') {
           hideRemotePane()
           remoteActiveSession = null
+          contextOpenFor = null
         }
         // Suppress render-driven refreshes while switching to an online remote
         // host so only the single forced refresh below fires.
@@ -1656,24 +1725,9 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
         } finally {
           suppressAutoRefresh = false
         }
-        if (hostId !== 'local') {
-          if (onlineRemote) {
-            // Always refresh the inventory when entering an online host; a
-            // cached listing may predate sessions created while away.
-            requestRemote(hostId, true)
-          }
-          // Restore this host's last remote view instead of forcing the Devices
-          // panel; if switching away from another host's open remote pane with
-          // no remembered session to open, hide the old pane so the wrong host
-          // does not stay on screen.
-          const remembered = lastSession(hostId)
-          if (remembered !== null && onlineRemote
-            && findRemoteSession(targetDevice, remembered)?.archived !== true) {
-            options.openPortal(hostId, remembered)
-          } else if (remotePaneDevice() !== null && remotePaneDevice() !== hostId) {
-            hideRemotePane()
-          }
-        }
+        // renderAll above opens the portal for an online selected host and
+        // hides the local shell once that pane is visible. Offline hosts stay
+        // available through the reconnect action below.
         // An offline host selected from the switcher is expected to come back
         // automatically; the mirror then loads its workspaces when online.
         if (targetDevice !== undefined && targetDevice.status !== 'online' && !targetDevice.revoked) {
@@ -1686,6 +1740,13 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
         return
       }
       if (target.closest(`[${ADD_ATTR}]`) !== null) {
+        if (hostContextActive) {
+          hideRemotePane()
+          remoteActiveSession = null
+          contextOpenFor = null
+          setSelectedHost('local')
+          renderAll()
+        }
         requestAddHost()
         options.openDevices()
         closeMenu()
@@ -1711,7 +1772,15 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   let structureScheduled = false
   const observer = new MutationObserver(() => {
     if (disposed || structureScheduled) return
-    if (bar !== null && bar.isConnected && remoteRoot !== null && remoteRoot.isConnected) return
+    if (bar !== null && bar.isConnected && remoteRoot !== null && remoteRoot.isConnected
+      && findWorkspaceHeader() !== null) {
+      if (hostContextActive) {
+        if (bar.parentElement === document.body) return
+      } else {
+        const anchor = findNewSessionRow() ?? findWorkspaceHeader()
+        if (anchor !== null && bar.parentElement === anchor.parentElement && bar.nextElementSibling === anchor) return
+      }
+    }
     structureScheduled = true
     queueMicrotask(() => {
       structureScheduled = false
@@ -1720,11 +1789,13 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   })
   observer.observe(document.body, { childList: true, subtree: true })
   document.addEventListener('click', onClickDocument, true)
+  const onRemotePaneVisibility = (): void => { renderAll() }
+  window.addEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
   const unsubscribeMesh = subscribeMesh(() => { ensure(); renderAll() })
   const unsubscribeHost = subscribeHost(() => { renderAll() })
   const interval = window.setInterval(() => {
     ensureStructure()
-    syncNativeMode()
+    syncContextLayout()
     updateRemoteBounds()
     // The embedded remote shell reports its own Session changes; mirror that
     // selection in the sidebar so the two stay in sync.
@@ -1742,9 +1813,17 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
 
   return () => {
     disposed = true
+    if (hostContextActive) {
+      const appRoot = document.getElementById('root')
+      appRoot?.removeAttribute('data-dm-context-hidden')
+      appRoot?.removeAttribute('inert')
+      appRoot?.removeAttribute('aria-hidden')
+      hostContextActive = false
+    }
     observer.disconnect()
     document.removeEventListener('click', onClickDocument, true)
     document.removeEventListener('input', onSearchInput, true)
+    window.removeEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
     remoteRoot?.removeEventListener('wheel', onRemoteWheel)
     unsubscribeMesh()
     unsubscribeHost()

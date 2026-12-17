@@ -327,10 +327,9 @@ function newSessionFromUrl(url: URL): EmbedNewSession | undefined {
 /**
  * Marker + layout override injected into an embedded remote DSH document.
  *
- * The controller's own left sidebar owns the workspace list. The remote shell's
- * native left sidebar is hidden inside the portal so the two do not duplicate;
- * the controller mirror offers its add-workspace and remote-settings actions
- * through the pane's message bridge instead.
+ * The remote shell owns the whole window while a remote host is selected. Its
+ * native sidebar stays visible; the space above its New Session row is kept for
+ * the controller-owned host selector that sits over the iframe.
  */
 export function injectEmbedShell(
   html: string,
@@ -338,12 +337,10 @@ export function injectEmbedShell(
   newSession?: EmbedNewSession,
 ): string {
   const css = [
-    // Replace the remote left sidebar with the controller's own host mirror.
-    // Keep its grid track and let the center column span it: overriding the
-    // whole `grid-template-columns` would also clobber the app's rightbar
-    // track, which left the visible "Open right sidebar" button dead.
-    "html[data-dm-embed='1'] [class$='_sidebarCol'],html[data-dm-embed='1'] [class$='_detailsCol']{display:none!important}",
-    "html[data-dm-embed='1'] [class$='_centerCol']{grid-column:1 / 3!important}",
+    // The controller's host selector is overlaid between the remote logo row
+    // (60px) and its New Session row; reserve exactly that height so the
+    // remote sidebar keeps its native layout below it.
+    "html[data-dm-embed='1'] [class$='_newSessionRow']{margin-top:76px!important}",
     "html[data-dm-embed='1'] [data-device-mesh-host-bar],html[data-dm-embed='1'] [data-device-mesh-remote-workspaces]{display:none!important}",
   ].join('')
   const remember = sessionId === undefined || sessionId.length === 0

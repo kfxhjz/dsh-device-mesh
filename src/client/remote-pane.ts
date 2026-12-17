@@ -13,6 +13,14 @@ const PANE_ATTR = 'data-device-mesh-remote-pane'
 const STYLE_ID = 'dm-remote-pane-style'
 const CENTER_SELECTOR = '[class$="_centerCol"], [class$="_viewArea"]'
 
+/** Window event fired whenever the pane's visible device changes. */
+export const REMOTE_PANE_VISIBILITY_EVENT = 'dsh-device-mesh:remote-pane-visibility'
+
+function notifyPaneVisibility(): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new window.Event(REMOTE_PANE_VISIBILITY_EVENT))
+}
+
 /** Localized copy for the remote pane; the caller supplies it from `t()`. */
 export interface RemotePaneStrings {
   readonly title: string
@@ -78,18 +86,18 @@ function injectStyle(): void {
   if (document.getElementById(STYLE_ID) !== null) return
   const style = h('style', { id: STYLE_ID })
   style.textContent = `
-    /* Content, not chrome: stay below the frame's window-chrome seats so the
-       collapsed-sidebar opener keeps working (ui-layout leadingSeat z-index 15)
-       and above the column drag handles (11) and the right panel (10). */
-    [${PANE_ATTR}] { position: fixed; z-index: 14; display: flex; flex-direction: column; background: var(--dsw-alias-bg-base, #fff); }
+    /* A remote host owns the whole window: this pane covers the local shell.
+       The controller moves its own host selector above the pane's sidebar. */
+    [${PANE_ATTR}] { position: fixed; z-index: 2147482000; display: flex; flex-direction: column; background: var(--dsw-alias-bg-base, #fff); }
     [${PANE_ATTR}][hidden] { display: none; }
-    .dm-remote-pane-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.2)); font: 13px/1.4 var(--dsw-font-family, system-ui); }
+    /* The host selector replaces the pane chrome in full-window context mode. */
+    .dm-remote-pane-bar { display: none; }
     .dm-remote-pane-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dm-remote-pane-spacer { flex: 1; }
     .dm-remote-pane-btn { border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.25)); background: transparent; color: inherit; border-radius: 6px; padding: 3px 9px; font: inherit; cursor: pointer; }
     .dm-remote-pane-btn:hover { background: var(--dsw-alias-bg-l2, rgba(127,127,127,.12)); }
     .dm-remote-pane-frame { flex: 1; width: 100%; border: 0; background: var(--dsw-alias-bg-base, #fff); }
-    .dm-remote-pane-loading { position: absolute; inset: 40px 0 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--dsw-alias-bg-base, #fff); font: 13px/1.5 var(--dsw-font-family, system-ui); color: var(--dsw-alias-text-secondary, #888); }
+    .dm-remote-pane-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--dsw-alias-bg-base, #fff); font: 13px/1.5 var(--dsw-font-family, system-ui); color: var(--dsw-alias-text-secondary, #888); }
     .dm-remote-pane-loading[hidden] { display: none; }
   `
   document.head.appendChild(style)
@@ -152,39 +160,12 @@ function centerHost(): Element | null {
   return document.querySelector(CENTER_SELECTOR)
 }
 
-/**
- * Keep the pane's own bar clear of the frame's window-chrome seat.
- *
- * With the sidebar fully hidden on macOS, ui-layout mounts the sidebar opener
- * over the centre column's top-left corner. The pane deliberately sits below
- * that seat, so the bar's title has to move aside instead of sitting under the
- * controls.
- * @param hostRect - the centre column the pane covers.
- */
-function syncBarInset(hostRect: DOMRect): void {
-  if (barNode === null) return
-  let inset = 12
-  const seat = document.querySelector('[data-shell-leading]')
-  if (seat !== null) {
-    const rect = seat.getBoundingClientRect()
-    if (rect.width > 0 && rect.height > 0) {
-      inset = Math.max(inset, Math.round(rect.right - hostRect.left) + 12)
-    }
-  }
-  barNode.style.paddingLeft = `${inset}px`
-}
-
 function updateBounds(): void {
   if (root === null) return
-  const host = centerHost()
-  if (host === null) return
-  const rect = host.getBoundingClientRect()
-  if (rect.width <= 0 || rect.height <= 0) return
-  root.style.left = `${Math.round(rect.left)}px`
-  root.style.top = `${Math.round(rect.top)}px`
-  root.style.width = `${Math.round(rect.width)}px`
-  root.style.height = `${Math.round(rect.height)}px`
-  syncBarInset(rect)
+  root.style.left = '0px'
+  root.style.top = '0px'
+  root.style.width = `${Math.max(0, window.innerWidth)}px`
+  root.style.height = `${Math.max(0, window.innerHeight)}px`
 }
 
 function postNewSession(request: RemoteNewSessionRequest): void {
@@ -466,6 +447,7 @@ export function showRemotePane(
   root.hidden = false
   updateBounds()
   startBoundsTracking()
+  notifyPaneVisibility()
   return true
 }
 
@@ -478,6 +460,7 @@ export function hideRemotePane(): void {
   sessionTimers = []
   if (root !== null) root.hidden = true
   stopBoundsTracking()
+  notifyPaneVisibility()
 }
 
 /** Tear down all DOM nodes, observers and listeners owned by the remote pane. */

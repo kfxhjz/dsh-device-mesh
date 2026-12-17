@@ -2,7 +2,7 @@
 
 [English](../PROTOCOL.md) | 简体中文
 
-状态：**wire protocol v1 稳定版**（插件 `0.1.13`）。本文是实现与安全评审的规范依据，
+状态：**wire protocol v1 稳定版**（插件 `0.1.14`）。本文是实现与安全评审的规范依据，
 `src/shared/protocol.ts` 是这份契约的可执行形式。
 
 ## 目录
@@ -427,10 +427,12 @@ daemon 的 DSH cookie 永不跨 Mesh。
 
 portal iframe 可以携带 `?dm-session=<session-id>&dm-embed=1`。portal 响应把该 id
 存入 `sessionStorage`，远端这份插件在 shell 就绪后通过 `uiWorkspace.openSession`
-打开对应会话；`dm-embed=1` 注入的布局覆盖会隐藏远端 shell 的原生左侧栏，以及本插件
-重复的主机切换器和工作区镜像；控制端左栏的主机镜像因此是唯一的工作区列表。
+打开对应会话；`dm-embed=1` 注入的布局覆盖会隐藏远端页面里本插件自己的主机选择器和
+工作区镜像（不再有嵌套的主机切换器），并在远端「新会话」上方预留 76px 给控制端
+拥有的主机选择器覆盖条。远端 shell 保留自己的原生侧栏、工作区控件与设置；选中的远端
+主机拥有整个窗口。
 
-控制端主机栏还会向嵌入的 shell 发送
+可选的旧版控制端镜像回退也会向嵌入的 shell 发送
 `{source: "dsh-device-mesh-parent", kind: "run-action", action: "add-workspace" | "open-settings", requestId}`。
 远端插件通过触发 shell 自己的控件来执行对应的原生操作——打开添加工作区的目录流程或
 设置对话框，同一个 request id 只执行一次；重试会被忽略，六秒内找不到控件则放弃。这是
