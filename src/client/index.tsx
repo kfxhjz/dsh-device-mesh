@@ -8,7 +8,7 @@
  * never receive the Cordis context. See docs/development.md §7 for the slot
  * catalogue and the bundle contract.
  */
-import type { ClientContext, RemoteNewSessionRequest, SidebarRightService } from './types.js'
+import type { ClientContext, RemoteNewSessionRequest, RemotePaneActionRequest, SidebarRightService } from './types.js'
 import { NS, en, zh } from './locale.js'
 import { STYLE_ELEMENT_ID, styles } from './styles.js'
 import { DevicesPanel } from './devices-panel.js'
@@ -120,6 +120,7 @@ export function apply(ctx: ClientContext): void {
     deviceId: string,
     sessionId?: string,
     newSession?: RemoteNewSessionRequest,
+    action?: RemotePaneActionRequest,
   ): void => {
     const target = getMeshSnapshot().state?.devices.find(device => device.deviceId === deviceId)
     // Only pre-open a fallback popup synchronously when the in-shell center
@@ -150,6 +151,7 @@ export function apply(ctx: ClientContext): void {
           newSession === undefined ? sessionId : undefined,
           remotePaneStrings(),
           newSession,
+          action,
         )) {
           try { pending?.close() } catch { /* already gone */ }
           return

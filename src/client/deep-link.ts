@@ -206,6 +206,104 @@ export function openDeepLinkedSession(ctx: ClientContext): () => void {
 export function listenForSessionNavigation(ctx: ClientContext): () => void {
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {}
   const pendingCancels = new Set<() => void>()
+  const activeActions = new Map<string, {
+    readonly action: 'add-workspace' | 'open-settings'
+    readonly deadline: number
+    menuOpened: boolean
+  }>()
+  const handledActions = new Set<string>()
+  let actionTimer: ReturnType<typeof setTimeout> | undefined
+
+  const actionButton = (kind: 'add-workspace' | 'open-settings'): HTMLElement | null => {
+    if (typeof document === 'undefined') return null
+    if (kind === 'add-workspace') {
+      const byIcon = document.querySelector('svg[data-icon="dsw-icon-project-add-outline-regular"]')
+        ?.closest('button')
+      if (byIcon instanceof HTMLElement) return byIcon
+      const byLabel = document.querySelector(
+        'button[aria-label="Add workspace"], button[aria-label="添加工作区"]',
+      )
+      return byLabel instanceof HTMLElement ? byLabel : null
+    }
+    const direct = document.querySelector(
+      'button[aria-label="Settings"], button[aria-label="设置"]',
+    )
+    if (direct instanceof HTMLElement) return direct
+    const byIcon = document.querySelector('button svg[data-icon^="dsw-icon-settings-outline-"]')
+      ?.closest('button')
+    return byIcon instanceof HTMLElement ? byIcon : null
+  }
+
+  const settingsMenuItem = (): HTMLElement | null => {
+    if (typeof document === 'undefined') return null
+    const icon = document.querySelector(
+      '[role="menuitem"] svg[data-icon="dsw-icon-settings-outline-regular"]',
+    )
+    const item = icon?.closest('[role="menuitem"]')
+    return item instanceof HTMLElement ? item : null
+  }
+
+  const accountMenuButton = (): HTMLElement | null => {
+    if (typeof document === 'undefined') return null
+    const byArea = document.querySelector('[class*="_settingsArea"] button[aria-haspopup="menu"]')
+    if (byArea instanceof HTMLElement) return byArea
+    const byLabel = document.querySelector(
+      'button[aria-label="Account menu"], button[aria-label="账号菜单"]',
+    )
+    return byLabel instanceof HTMLElement ? byLabel : null
+  }
+
+  const pumpActions = (): void => {
+    actionTimer = undefined
+    const now = Date.now()
+    for (const [requestId, state] of activeActions) {
+      if (now >= state.deadline) {
+        activeActions.delete(requestId)
+        continue
+      }
+      let done = false
+      if (state.action === 'add-workspace') {
+        const button = actionButton('add-workspace')
+        if (button !== null) {
+          button.click()
+          done = true
+        }
+      } else {
+        // DSH 0.3 puts Settings in the account menu; older hosts may expose a
+        // direct Settings trigger. Support both by their stable product icons
+        // first, then by the localized fallback labels.
+        const direct = actionButton('open-settings')
+        if (direct !== null) {
+          direct.click()
+          done = true
+        } else {
+          const item = settingsMenuItem()
+          if (item !== null) {
+            item.click()
+            done = true
+          } else if (!state.menuOpened) {
+            const trigger = accountMenuButton()
+            if (trigger !== null) {
+              trigger.click()
+              state.menuOpened = true
+            }
+          }
+        }
+      }
+      if (!done) continue
+      activeActions.delete(requestId)
+      handledActions.add(requestId)
+    }
+    if (handledActions.size > 100) handledActions.clear()
+    if (activeActions.size > 0) actionTimer = setTimeout(pumpActions, 100)
+  }
+
+  const startAction = (action: 'add-workspace' | 'open-settings', requestId: string): void => {
+    if (handledActions.has(requestId) || activeActions.has(requestId)) return
+    activeActions.set(requestId, { action, deadline: Date.now() + 6_000, menuOpened: false })
+    if (actionTimer === undefined) actionTimer = setTimeout(pumpActions, 0)
+  }
+
   const onMessage = (event: MessageEvent): void => {
     if (event.source !== window.parent) return
     const data = event.data as {
@@ -214,8 +312,17 @@ export function listenForSessionNavigation(ctx: ClientContext): () => void {
       sessionId?: unknown
       workspaceId?: unknown
       requestId?: unknown
+      action?: unknown
     } | null
     if (data?.source !== 'dsh-device-mesh-parent') return
+    if (data.kind === 'run-action') {
+      const requestId = requestValue(data.requestId)
+      const action = data.action === 'add-workspace' || data.action === 'open-settings'
+        ? data.action
+        : null
+      if (requestId !== null && action !== null) startAction(action, requestId)
+      return
+    }
     if (data.kind === 'new-session') {
       const request = newSessionRequest(data.workspaceId, data.requestId)
       if (request !== null) {
@@ -233,6 +340,9 @@ export function listenForSessionNavigation(ctx: ClientContext): () => void {
   window.addEventListener('message', onMessage)
   return () => {
     window.removeEventListener?.('message', onMessage)
+    if (actionTimer !== undefined) clearTimeout(actionTimer)
+    activeActions.clear()
+    handledActions.clear()
     for (const cancel of pendingCancels) cancel()
     pendingCancels.clear()
   }

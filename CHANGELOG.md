@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.1.13 - 2026-12-17
+
+### Fixed
+
+- The remote workspace list is back in the controller's left sidebar. The
+  embedded remote shell's native left sidebar is hidden again, so only the
+  controller mirror lists workspaces. The left host bar now offers **Add
+  workspace** and **Remote settings** actions that run the remote shell's own
+  controls through the pane message bridge, keeping those actions reachable
+  without showing a second sidebar.
+
 ## 0.1.12 - 2026-12-17
 
 ### Fixed

@@ -2,7 +2,7 @@
 
 [English](../DESIGN.md) | 简体中文
 
-状态：**开发者预览**（插件 `0.1.12`，面向 DSH `0.3.0-rc.2`）。线路契约以
+状态：**开发者预览**（插件 `0.1.13`，面向 DSH `0.3.0-rc.2`）。线路契约以
 [PROTOCOL.zh.md](PROTOCOL.zh.md) 为准；本文解释为什么这样设计、边界在哪里、后续
 怎么走。
 
@@ -181,9 +181,11 @@ WebSocket 消息（≥1 KiB）先 gzip，再交给 32 KiB 网格分块；接收�
 
 portal 属于 `control` scope；`view` 预留且审批时拒绝。iframe 携带
 `?dm-session=<id>&dm-embed=1`：portal 保存 id，远端这份插件在 shell 就绪后通过
-`uiWorkspace.openSession` 打开对应会话。`dm-embed=1` 只隐藏本插件重复的主机切换器
-和工作区镜像；远端 shell 的原生侧栏保持可见，添加工作区与设置入口因此仍可使用。
-这是尽力而为，DSH UI 变化或远端 CSP 禁止注入的内联 script/style 时回退到远端首页。
+`uiWorkspace.openSession` 打开对应会话。`dm-embed=1` 隐藏远端 shell 的原生左侧栏和
+本插件重复的主机切换器、工作区镜像，控制端左栏的主机镜像因此是唯一的工作区列表。
+镜像的主机栏提供“添加工作区”和“远程设置”按钮，通过面板的消息桥调用远端 shell
+自己的控件，所以不用显示第二份侧栏也能添加工作区和打开设置。这是尽力而为，
+DSH UI 变化或远端 CSP 禁止注入的内联 script/style 时回退到远端首页。
 
 ## 6. 数据与持久化
 

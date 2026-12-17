@@ -1148,18 +1148,18 @@ describe('portal-controller: header helpers', () => {
     assert.ok(injected.indexOf('dm-embed-shell') < injected.indexOf('</head>'))
   })
 
-  it('keeps the embedded remote sidebar, workspace actions and settings reachable', () => {
+  it('hides the remote native sidebar so the controller mirror is the only workspace list', () => {
     const html = '<!doctype html><html><head></head><body>remote</body></html>'
     const injected = injectEmbedShell(html)
-    // The remote left sidebar owns "add workspace" and "settings": it must not
-    // be hidden, and the center column must not be forced over its grid track.
-    assert.equal(injected.includes("[class$='_sidebarCol']"), false)
-    assert.equal(injected.includes('grid-column:1 / 3'), false)
-    // The right sidebar must stay visible too: its "Open right sidebar"
+    // The controller's mirror (outside the portal) owns the workspace list;
+    // the remote copy of that sidebar would duplicate it inside the pane.
+    assert.ok(injected.includes("[class$='_sidebarCol']"))
+    assert.ok(injected.includes("[class$='_centerCol']{grid-column:1 / 3!important}"))
+    // The right sidebar must stay visible: its "Open right sidebar"
     // control is still rendered, and hiding the column made that button dead.
     assert.equal(injected.includes("[class$='_rightbarCol']"), false)
     assert.equal(injected.includes('grid-template-columns:minmax(0,1fr)!important'), false)
-    // Only this plugin's duplicate host surface is hidden inside the portal.
+    // This plugin's duplicate host surfaces stay hidden inside the portal.
     assert.ok(injected.includes('[data-device-mesh-host-bar]'))
     assert.ok(injected.includes('[data-device-mesh-remote-workspaces]'))
   })

@@ -1,7 +1,7 @@
 # DSH Device Mesh — Architecture and Security Design
 [简体中文](zh/DESIGN.zh.md) | English
 
-Status: **developer preview** (plugin `0.1.12`, targeting DSH `0.3.0-rc.2`). The wire contract is
+Status: **developer preview** (plugin `0.1.13`, targeting DSH `0.3.0-rc.2`). The wire contract is
 normative in [PROTOCOL.md](PROTOCOL.md); this document explains why the system is
 built this way, where its boundaries are, and how it evolves.
 
@@ -339,11 +339,12 @@ token entry gets a same-origin bootstrap page that stores the cookie. Every
 cookie-authenticated request is fenced to `same-origin`/`none`, and a request
 without Fetch Metadata is rejected. The remote
 document is embedded with `?dm-embed=1`: the portal injects a small layout
-override that hides only this plugin's duplicate host switcher and workspace
-mirror, and `?dm-session=` makes the remote copy of this plugin select the
-clicked Session. The remote shell keeps its native sidebar, so its workspace
-browser (add workspace) and settings entry stay reachable from the controller's
-remote pane.
+override that hides the remote shell's native left sidebar and this plugin's
+duplicate host switcher and workspace mirror. The controller's left host mirror
+is therefore the only workspace list. Its host bar exposes add-workspace and
+remote-settings actions, which the remote copy of this plugin runs against the
+remote shell's own controls through the pane's message bridge. `?dm-session=`
+makes the remote copy select the clicked Session.
 
 If the cookie is still withheld, the portal returns a tiny page that posts
 `auth-failed` to the parent; the parent then falls back to the right-sidebar

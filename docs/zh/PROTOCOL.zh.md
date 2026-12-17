@@ -2,7 +2,7 @@
 
 [English](../PROTOCOL.md) | 简体中文
 
-状态：**wire protocol v1 稳定版**（插件 `0.1.12`）。本文是实现与安全评审的规范依据，
+状态：**wire protocol v1 稳定版**（插件 `0.1.13`）。本文是实现与安全评审的规范依据，
 `src/shared/protocol.ts` 是这份契约的可执行形式。
 
 ## 目录
@@ -427,10 +427,15 @@ daemon 的 DSH cookie 永不跨 Mesh。
 
 portal iframe 可以携带 `?dm-session=<session-id>&dm-embed=1`。portal 响应把该 id
 存入 `sessionStorage`，远端这份插件在 shell 就绪后通过 `uiWorkspace.openSession`
-打开对应会话；`dm-embed=1` 注入的布局覆盖只隐藏本插件重复的主机切换器和工作区镜像，
-远端 shell 的原生侧栏保持可见，添加工作区与设置入口因此仍可使用。这是尽力而为：
-当 DSH 的 UI 表面变化，或远端文档的 CSP 禁止内联 script/style 时，布局/深链注入会被
-跳过，用户会落在远端首页并在 UI 内导航。
+打开对应会话；`dm-embed=1` 注入的布局覆盖会隐藏远端 shell 的原生左侧栏，以及本插件
+重复的主机切换器和工作区镜像；控制端左栏的主机镜像因此是唯一的工作区列表。
+
+控制端主机栏还会向嵌入的 shell 发送
+`{source: "dsh-device-mesh-parent", kind: "run-action", action: "add-workspace" | "open-settings", requestId}`。
+远端插件通过触发 shell 自己的控件来执行对应的原生操作——打开添加工作区的目录流程或
+设置对话框，同一个 request id 只执行一次；重试会被忽略，六秒内找不到控件则放弃。这是
+尽力而为：当 DSH 的 UI 表面变化，或远端文档的 CSP 禁止内联 script/style 时，布局/深链
+注入会被跳过，用户会落在远端首页并在 UI 内导航。
 
 需要新建会话的父窗口改为携带
 `?dm-new-session=<workspace-id>&dm-new-session-request=<id>`。portal 把

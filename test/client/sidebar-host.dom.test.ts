@@ -4,9 +4,11 @@ import { afterEach, test } from 'node:test'
 import { Window } from 'happy-dom'
 
 import { getMeshSnapshot, refreshMeshState } from '../../src/client/api.ts'
+import { listenForSessionNavigation } from '../../src/client/deep-link.ts'
 import { getSelectedHost, setSelectedHost } from '../../src/client/host-store.ts'
 import { disposeRemotePane, externalPortalUrl, remotePaneDevice, showRemotePane } from '../../src/client/remote-pane.ts'
 import { mountSidebarHost } from '../../src/client/sidebar-host.ts'
+import type { ClientContext, RemotePaneActionRequest } from '../../src/client/types.ts'
 
 const STATE = {
   self: {
@@ -260,6 +262,96 @@ test('remote workspace rows offer a new-session action', async () => {
   }
 })
 
+test('the remote host bar offers add-workspace and remote-settings actions', async () => {
+  setupDom()
+  setSelectedHost('dm_remote')
+  await refreshMeshState()
+  const actions: Array<{ deviceId: string; action: RemotePaneActionRequest | undefined }> = []
+  const teardown = mountSidebarHost({
+    t: (key: string) => key,
+    openDevices: () => {},
+    openPortal: (deviceId, _sessionId, _newSession, action) => {
+      actions.push({ deviceId, action })
+    },
+    connectDevice: () => {},
+  })
+  try {
+    const addWorkspace = document.querySelector<HTMLButtonElement>('[data-device-mesh-add-workspace]')
+    const settings = document.querySelector<HTMLButtonElement>('[data-device-mesh-remote-settings]')
+    assert.ok(addWorkspace)
+    assert.ok(settings)
+    assert.equal(addWorkspace.hidden, false)
+    assert.equal(settings.hidden, false)
+    assert.equal(addWorkspace.getAttribute('aria-label'), 'remote.addWorkspace')
+    assert.equal(settings.getAttribute('aria-label'), 'remote.settings')
+
+    addWorkspace.click()
+    settings.click()
+    assert.equal(actions.length, 2)
+    assert.equal(actions[0]?.deviceId, 'dm_remote')
+    assert.equal(actions[0]?.action?.action, 'add-workspace')
+    assert.equal(actions[1]?.action?.action, 'open-settings')
+    assert.ok((actions[0]?.action?.requestId.length ?? 0) > 0)
+    assert.notEqual(actions[0]?.action?.requestId, actions[1]?.action?.requestId)
+  } finally {
+    teardown()
+  }
+})
+
+test('run-action messages click the remote add-workspace and settings controls once', async () => {
+  setupDom()
+  const addButton = document.createElement('button')
+  const addIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  addIcon.setAttribute('data-icon', 'dsw-icon-project-add-outline-regular')
+  addButton.append(addIcon)
+  let addClicks = 0
+  addButton.addEventListener('click', () => { addClicks += 1 })
+
+  const settingsArea = document.createElement('div')
+  settingsArea.className = 'x_settingsArea'
+  const accountMenu = document.createElement('button')
+  accountMenu.setAttribute('aria-haspopup', 'menu')
+  let settingsClicks = 0
+  accountMenu.addEventListener('click', () => {
+    const item = document.createElement('div')
+    item.setAttribute('role', 'menuitem')
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    icon.setAttribute('data-icon', 'dsw-icon-settings-outline-regular')
+    item.append(icon)
+    item.addEventListener('click', () => { settingsClicks += 1 })
+    document.body.append(item)
+  })
+  settingsArea.append(accountMenu)
+  document.body.append(addButton, settingsArea)
+
+  const dispose = listenForSessionNavigation({ get: () => undefined } as unknown as ClientContext)
+  try {
+    const send = (action: string, requestId: string): void => {
+      window.dispatchEvent(new window.MessageEvent('message', {
+        source: window.parent,
+        data: { source: 'dsh-device-mesh-parent', kind: 'run-action', action, requestId },
+      }))
+    }
+    send('add-workspace', 'add-1')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(addClicks, 1)
+    send('add-workspace', 'add-1')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(addClicks, 1, 'a retried request id must not click twice')
+
+    send('open-settings', 'settings-1')
+    await new Promise(resolve => setTimeout(resolve, 250))
+    assert.equal(settingsClicks, 1)
+
+    // An unknown action is ignored.
+    send('delete-everything', 'bad-1')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(addClicks + settingsClicks, 2)
+  } finally {
+    dispose()
+  }
+})
+
 test('remote mirror view options expose archived sessions and archive actions', async () => {
   setupDom()
   const requests: Array<Record<string, unknown>> = []
@@ -382,41 +474,6 @@ test('remote pane strips dm-embed for external URLs and reloads when portal orig
     assert.match(iframe.src, /^http:\/\/127\.0\.0\.1:42222\//u, 'new portal port must reload iframe')
   } finally {
     disposeRemotePane()
-  }
-})
-
-test('the controller mirror yields to the remote native sidebar while the pane is open', async () => {
-  setupDom()
-  setSelectedHost('dm_remote')
-  await refreshMeshState()
-  const teardown = mountSidebarHost({
-    t: (key: string) => key,
-    openDevices: () => {},
-    openPortal: () => {},
-    connectDevice: () => {},
-  })
-  try {
-    const center = document.createElement('div')
-    center.className = 'shell_centerCol'
-    document.body.append(center)
-    const mirror = document.querySelector<HTMLElement>('[data-device-mesh-remote-workspaces]')
-    const view = document.querySelector<HTMLButtonElement>('[data-device-mesh-view-options]')
-    assert.ok(mirror)
-    assert.ok(view)
-    assert.equal(mirror.hidden, false)
-    assert.equal(view.hidden, false)
-
-    assert.equal(showRemotePane('dm_remote', 'Studio', 'http://127.0.0.1:41111/?token=t1', 'sess-remote'), true)
-    assert.equal(mirror.hidden, true, 'the mirror hides while its host has a native remote sidebar')
-    assert.equal(view.hidden, true, 'view options belong to the hidden mirror')
-    assert.ok(document.querySelector('.native-root')?.classList.contains('dm-remote-pane-open'))
-
-    disposeRemotePane()
-    assert.equal(mirror.hidden, false, 'closing the pane restores the controller mirror')
-    assert.equal(view.hidden, false)
-  } finally {
-    disposeRemotePane()
-    teardown()
   }
 })
 

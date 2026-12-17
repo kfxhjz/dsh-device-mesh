@@ -7,19 +7,11 @@
  * official center column; the Host portal proxy republishes the remote DSH UI
  * on loopback, so the iframe never needs a remote credential.
  */
-import type { RemoteNewSessionRequest } from './types.js'
+import type { RemoteNewSessionRequest, RemotePaneActionRequest } from './types.js'
 
 const PANE_ATTR = 'data-device-mesh-remote-pane'
 const STYLE_ID = 'dm-remote-pane-style'
 const CENTER_SELECTOR = '[class$="_centerCol"], [class$="_viewArea"]'
-
-/** Window event fired whenever the pane's visible device changes. */
-export const REMOTE_PANE_VISIBILITY_EVENT = 'dsh-device-mesh:remote-pane-visibility'
-
-function notifyPaneVisibility(): void {
-  if (typeof window === 'undefined') return
-  window.dispatchEvent(new window.Event(REMOTE_PANE_VISIBILITY_EVENT))
-}
 
 /** Localized copy for the remote pane; the caller supplies it from `t()`. */
 export interface RemotePaneStrings {
@@ -58,6 +50,7 @@ let loaded = false
 let activeSession: string | null = null
 let pendingSession: string | null = null
 let pendingNewSession: RemoteNewSessionRequest | null = null
+let pendingAction: RemotePaneActionRequest | null = null
 let sessionTimers: ReturnType<typeof setTimeout>[] = []
 let loadingNode: HTMLElement | null = null
 let loadingTimer: ReturnType<typeof setTimeout> | undefined
@@ -206,6 +199,18 @@ function postNewSession(request: RemoteNewSessionRequest): void {
   } catch { /* ignore */ }
 }
 
+function postAction(request: RemotePaneActionRequest): void {
+  if (iframe === null) return
+  try {
+    iframe.contentWindow?.postMessage({
+      source: 'dsh-device-mesh-parent',
+      kind: 'run-action',
+      action: request.action,
+      requestId: request.requestId,
+    }, currentPortalOrigin ?? '*')
+  } catch { /* ignore */ }
+}
+
 /**
  * Deliver the pending navigation to the remote shell.
  *
@@ -216,13 +221,18 @@ function postNewSession(request: RemoteNewSessionRequest): void {
 function scheduleSessionMessages(): void {
   for (const timer of sessionTimers) clearTimeout(timer)
   sessionTimers = []
-  if (pendingSession === null && pendingNewSession === null) return
+  if (pendingSession === null && pendingNewSession === null && pendingAction === null) return
   sessionTimers = [0, 300, 1_000, 2_000].map(delay => setTimeout(() => {
     if (pendingNewSession !== null) {
       postNewSession(pendingNewSession)
       // Stop retrying after the last attempt so a later manual iframe reload
       // cannot create another blank Session.
       if (delay === 2_000) pendingNewSession = null
+      return
+    }
+    if (pendingAction !== null) {
+      postAction(pendingAction)
+      if (delay === 2_000) pendingAction = null
       return
     }
     if (pendingSession === null || iframe === null) return
@@ -388,6 +398,7 @@ export function showRemotePane(
   sessionId?: string,
   strings: RemotePaneStrings = DEFAULT_STRINGS,
   newSession?: RemoteNewSessionRequest,
+  action?: RemotePaneActionRequest,
 ): boolean {
   paneStrings = strings
   if (!canEmbed()) return false
@@ -407,11 +418,18 @@ export function showRemotePane(
   titleNode.textContent = deviceName
   if (sameDevice) {
     // Keep the already-loaded remote SPA; only switch the Session inside it.
-    if (newSession !== undefined) {
+    if (action !== undefined) {
+      pendingAction = action
+      pendingNewSession = null
+      pendingSession = null
+      scheduleSessionMessages()
+    } else if (newSession !== undefined) {
+      pendingAction = null
       pendingNewSession = newSession
       pendingSession = null
       scheduleSessionMessages()
     } else {
+      pendingAction = null
       pendingNewSession = null
       if (sessionId !== undefined && sessionId.length > 0) {
         for (const timer of sessionTimers) clearTimeout(timer)
@@ -428,10 +446,11 @@ export function showRemotePane(
   } else {
     currentPortalOrigin = nextOrigin
     loaded = false
-    pendingSession = newSession === undefined && sessionId !== undefined && sessionId.length > 0
+    pendingAction = action ?? null
+    pendingSession = action === undefined && newSession === undefined && sessionId !== undefined && sessionId.length > 0
       ? sessionId
       : null
-    pendingNewSession = newSession ?? null
+    pendingNewSession = action === undefined ? newSession ?? null : null
     if (loadingNode !== null) {
       loadingNode.hidden = false
       loadingNode.textContent = paneStrings.loading
@@ -447,7 +466,6 @@ export function showRemotePane(
   root.hidden = false
   updateBounds()
   startBoundsTracking()
-  notifyPaneVisibility()
   return true
 }
 
@@ -455,11 +473,11 @@ export function showRemotePane(
 export function hideRemotePane(): void {
   // Do not let an unconsumed navigation leak into a later re-open/load.
   pendingNewSession = null
+  pendingAction = null
   for (const timer of sessionTimers) clearTimeout(timer)
   sessionTimers = []
   if (root !== null) root.hidden = true
   stopBoundsTracking()
-  notifyPaneVisibility()
 }
 
 /** Tear down all DOM nodes, observers and listeners owned by the remote pane. */

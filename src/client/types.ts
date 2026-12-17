@@ -75,6 +75,15 @@ export interface RemoteNewSessionRequest {
   readonly requestId: string
 }
 
+/** One command the controller sidebar can run in the embedded remote shell. */
+export type RemotePaneAction = 'add-workspace' | 'open-settings'
+
+/** A command plus the id that makes its retried delivery idempotent. */
+export interface RemotePaneActionRequest {
+  readonly action: RemotePaneAction
+  readonly requestId: string
+}
+
 /** One detected barcode from the experimental `BarcodeDetector` API. */
 export interface DetectedBarcode {
   readonly rawValue?: string

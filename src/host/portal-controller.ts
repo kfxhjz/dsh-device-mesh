@@ -327,11 +327,10 @@ function newSessionFromUrl(url: URL): EmbedNewSession | undefined {
 /**
  * Marker + layout override injected into an embedded remote DSH document.
  *
- * The remote shell keeps its native left sidebar: it owns the workspace
- * browser (add workspace, search, view options) and the settings entry. Hiding
- * it, as an earlier version did, left those actions unreachable from the
- * controller. Only this plugin's duplicate host switcher and workspace mirror
- * are hidden inside the portal.
+ * The controller's own left sidebar owns the workspace list. The remote shell's
+ * native left sidebar is hidden inside the portal so the two do not duplicate;
+ * the controller mirror offers its add-workspace and remote-settings actions
+ * through the pane's message bridge instead.
  */
 export function injectEmbedShell(
   html: string,
@@ -339,8 +338,12 @@ export function injectEmbedShell(
   newSession?: EmbedNewSession,
 ): string {
   const css = [
-    // Keep the remote shell's own grid, sidebar and right sidebar. Only the
-    // device-mesh surfaces would nest a second host switcher inside the portal.
+    // Replace the remote left sidebar with the controller's own host mirror.
+    // Keep its grid track and let the center column span it: overriding the
+    // whole `grid-template-columns` would also clobber the app's rightbar
+    // track, which left the visible "Open right sidebar" button dead.
+    "html[data-dm-embed='1'] [class$='_sidebarCol'],html[data-dm-embed='1'] [class$='_detailsCol']{display:none!important}",
+    "html[data-dm-embed='1'] [class$='_centerCol']{grid-column:1 / 3!important}",
     "html[data-dm-embed='1'] [data-device-mesh-host-bar],html[data-dm-embed='1'] [data-device-mesh-remote-workspaces]{display:none!important}",
   ].join('')
   const remember = sessionId === undefined || sessionId.length === 0

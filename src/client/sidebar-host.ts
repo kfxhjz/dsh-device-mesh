@@ -12,10 +12,10 @@
  */
 import { getMeshSnapshot, meshApi, refreshMeshState, subscribeMesh } from './api.js'
 import { remoteRefreshDue } from './remote-status.js'
-import { REMOTE_PANE_VISIBILITY_EVENT, hideRemotePane, remotePaneDevice, remotePaneSession } from './remote-pane.js'
+import { hideRemotePane, remotePaneDevice, remotePaneSession } from './remote-pane.js'
 import { getSelectedHost, requestAddHost, setSelectedHost, subscribeHost } from './host-store.js'
 import type { MeshDeviceView, WorkspaceSummary } from '../shared/protocol.js'
-import type { RemoteNewSessionRequest, Translate } from './types.js'
+import type { RemoteNewSessionRequest, RemotePaneAction, RemotePaneActionRequest, Translate } from './types.js'
 
 export interface SidebarHostOptions {
   readonly t: Translate
@@ -26,6 +26,7 @@ export interface SidebarHostOptions {
     deviceId: string,
     sessionId?: string,
     newSession?: RemoteNewSessionRequest,
+    action?: RemotePaneActionRequest,
   ) => void
   /** Ask the host to reconnect an offline device. */
   readonly connectDevice: (deviceId: string) => void
@@ -45,6 +46,8 @@ const HOST_ATTR = 'data-dm-host-id'
 const ADD_ATTR = 'data-dm-add-host'
 const REMOTE_ATTR = 'data-device-mesh-remote-workspaces'
 const VIEW_ATTR = 'data-device-mesh-view-options'
+const ADD_WORKSPACE_ATTR = 'data-device-mesh-add-workspace'
+const SETTINGS_ATTR = 'data-device-mesh-remote-settings'
 const VIEW_MENU_ATTR = 'data-dm-view-menu'
 const VIEW_ITEM_ATTR = 'data-dm-view-item'
 
@@ -144,6 +147,8 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   let menu: HTMLElement | null = null
   let viewMenu: HTMLElement | null = null
   let viewButton: HTMLButtonElement | null = null
+  let addWorkspaceButton: HTMLButtonElement | null = null
+  let settingsButton: HTMLButtonElement | null = null
   let menuOpen = false
   let viewMenuOpen = false
   let disposed = false
@@ -547,12 +552,20 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     if (title !== null) title.textContent = options.t('host.section')
     if (viewButton !== null) {
       const remoteSelected = selected !== 'local'
-      // While the remote pane is showing this host, the pane's native sidebar
-      // owns the workspace list; the mirror and its view options step aside.
-      const paneShowsSelected = remoteSelected && remotePaneDevice() === selected
-      viewButton.hidden = !remoteSelected || paneShowsSelected
+      viewButton.hidden = !remoteSelected
       viewButton.setAttribute('aria-label', options.t('remote.viewOptions'))
       viewButton.setAttribute('title', options.t('remote.viewOptions'))
+    }
+    const actionsAvailable = selected !== 'local' && current?.status === 'online'
+    if (addWorkspaceButton !== null) {
+      addWorkspaceButton.hidden = !actionsAvailable
+      addWorkspaceButton.setAttribute('aria-label', options.t('remote.addWorkspace'))
+      addWorkspaceButton.setAttribute('title', options.t('remote.addWorkspace'))
+    }
+    if (settingsButton !== null) {
+      settingsButton.hidden = !actionsAvailable
+      settingsButton.setAttribute('aria-label', options.t('remote.settings'))
+      settingsButton.setAttribute('title', options.t('remote.settings'))
     }
     if (toggle === null) return
     toggle.textContent = ''
@@ -667,7 +680,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     renderAll()
   }
 
-  const newSessionRequestId = (): string => {
+  const newRequestId = (): string => {
     try {
       if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
     } catch {
@@ -719,7 +732,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       event.stopPropagation()
       options.openPortal(device.deviceId, undefined, {
         workspaceId: workspace.id,
-        requestId: newSessionRequestId(),
+        requestId: newRequestId(),
       })
       scheduleRemoteInventoryRefresh(device.deviceId)
     })
@@ -1251,12 +1264,6 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       remoteRoot.hidden = true
       return
     }
-    // The embedded pane renders the same host's native workspace browser.
-    // Showing the controller mirror beside it duplicated the whole list.
-    if (remotePaneDevice() === device.deviceId) {
-      remoteRoot.hidden = true
-      return
-    }
     const workspaces = device.remoteWorkspaces
     if (workspaces !== undefined && remoteActiveSession !== null) {
       const active = findRemoteSession(device, remoteActiveSession)
@@ -1292,11 +1299,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       remoteMutationPending,
       remoteView,
     ])
-    if (signature === remoteSignature && remoteRoot.childElementCount > 0) {
-      // The pane was closed (or switched away) and the mirror is back.
-      remoteRoot.hidden = false
-      return
-    }
+    if (signature === remoteSignature && remoteRoot.childElementCount > 0) return
     remoteSignature = signature
     const previousHost = remoteRoot.dataset.dmHost
     const scrollTop = remoteRoot.scrollTop
@@ -1408,11 +1411,9 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     // root keeps the sidebar width regardless of which children are visible.
     const wide = nativeRoot.getBoundingClientRect().width > 80
     nativeRoot.classList.toggle('dm-remote-mode', active)
-    const paneOpen = remoteHost !== null && remotePaneDevice() === remoteHost
-    nativeRoot.classList.toggle('dm-remote-pane-open', paneOpen)
     // The sidebar rail is 56px wide; the injected bar/mirror are wide-only.
     if (bar !== null) bar.hidden = !wide
-    if (remoteRoot !== null) remoteRoot.hidden = !active || paneOpen
+    if (remoteRoot !== null) remoteRoot.hidden = !active
     updateRemoteBounds()
   }
 
@@ -1502,6 +1503,61 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       const title = document.createElement('div')
       title.className = 'dm-sidebar-host-title'
       title.setAttribute('data-dm-host-title', '')
+      const icon = (paths: readonly string[]): SVGSVGElement => {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        svg.setAttribute('width', '14')
+        svg.setAttribute('height', '14')
+        svg.setAttribute('viewBox', '0 0 24 24')
+        svg.setAttribute('fill', 'none')
+        svg.setAttribute('stroke', 'currentColor')
+        svg.setAttribute('stroke-width', '1.8')
+        svg.setAttribute('stroke-linecap', 'round')
+        svg.setAttribute('stroke-linejoin', 'round')
+        svg.setAttribute('aria-hidden', 'true')
+        for (const d of paths) {
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+          path.setAttribute('d', d)
+          svg.append(path)
+        }
+        return svg
+      }
+      const startRemoteAction = (action: RemotePaneAction): void => {
+        const hostId = remoteHost
+        if (hostId === null) return
+        const device = getMeshSnapshot().state?.devices.find(item => item.deviceId === hostId)
+        if (device === undefined || device.status !== 'online') return
+        options.openPortal(hostId, undefined, undefined, { action, requestId: newRequestId() })
+        if (action === 'add-workspace') scheduleRemoteInventoryRefresh(hostId)
+      }
+      const addWorkspace = document.createElement('button')
+      addWorkspace.type = 'button'
+      addWorkspace.className = 'dm-sidebar-host-view'
+      addWorkspace.setAttribute(ADD_WORKSPACE_ATTR, '')
+      addWorkspace.hidden = true
+      addWorkspace.append(icon([
+        'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z',
+        'M12 11v5',
+        'M9.5 13.5h5',
+      ]))
+      addWorkspace.addEventListener('click', (event) => {
+        event.stopPropagation()
+        startRemoteAction('add-workspace')
+      })
+      addWorkspaceButton = addWorkspace
+      const settings = document.createElement('button')
+      settings.type = 'button'
+      settings.className = 'dm-sidebar-host-view'
+      settings.setAttribute(SETTINGS_ATTR, '')
+      settings.hidden = true
+      settings.append(icon([
+        'M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+        'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z',
+      ]))
+      settings.addEventListener('click', (event) => {
+        event.stopPropagation()
+        startRemoteAction('open-settings')
+      })
+      settingsButton = settings
       const view = document.createElement('button')
       view.type = 'button'
       view.className = 'dm-sidebar-host-view'
@@ -1529,7 +1585,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
         toggleViewMenu(view)
       })
       viewButton = view
-      head.append(title, view)
+      head.append(title, addWorkspace, settings, view)
       const toggle = document.createElement('button')
       toggle.type = 'button'
       toggle.className = 'dm-sidebar-host-current'
@@ -1664,8 +1720,6 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   })
   observer.observe(document.body, { childList: true, subtree: true })
   document.addEventListener('click', onClickDocument, true)
-  const onRemotePaneVisibility = (): void => { renderAll() }
-  window.addEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
   const unsubscribeMesh = subscribeMesh(() => { ensure(); renderAll() })
   const unsubscribeHost = subscribeHost(() => { renderAll() })
   const interval = window.setInterval(() => {
@@ -1691,7 +1745,6 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     observer.disconnect()
     document.removeEventListener('click', onClickDocument, true)
     document.removeEventListener('input', onSearchInput, true)
-    window.removeEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
     remoteRoot?.removeEventListener('wheel', onRemoteWheel)
     unsubscribeMesh()
     unsubscribeHost()
@@ -1708,5 +1761,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     remoteRoot = null
     nativeRoot = null
     viewButton = null
+    addWorkspaceButton = null
+    settingsButton = null
   }
 }
