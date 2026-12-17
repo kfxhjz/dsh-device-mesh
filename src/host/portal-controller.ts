@@ -349,7 +349,12 @@ export function injectEmbedShell(
   const rememberNew = newSession === undefined
     ? ''
     : `try{sessionStorage.setItem('dsh-device-mesh:dm-new-session',${scriptJson(JSON.stringify(newSession))})}catch{}`
-  const injection = `<script>document.documentElement.dataset.dmEmbed='1';${remember}${rememberNew}</script><style id="dm-embed-shell">${css}</style>`
+  // A remote controller cannot see an OS chooser on the daemon's display. Use
+  // DSH's in-app browse flow in the embedded page even when the Host sampled
+  // the native backend at boot; the daemon's host plugin answers its listing
+  // RPCs via a filesystem fallback while the mounted backend is native.
+  const forceBrowseDirectoryPicker = "try{globalThis.__DSH_DIRECTORY_PICKER_BACKEND__={kind:'browse'}}catch{}"
+  const injection = `<script>document.documentElement.dataset.dmEmbed='1';${forceBrowseDirectoryPicker}${remember}${rememberNew}</script><style id="dm-embed-shell">${css}</style>`
   const index = html.search(/<\/head>/iu)
   return index < 0 ? `${injection}${html}` : `${html.slice(0, index)}${injection}${html.slice(index)}`
 }

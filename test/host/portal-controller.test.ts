@@ -1174,6 +1174,13 @@ describe('portal-controller: header helpers', () => {
     assert.ok(injected.includes('req-1'))
   })
 
+  it('forces the in-app directory picker in the embedded remote document', () => {
+    const html = '<!doctype html><html><head></head><body>remote</body></html>'
+    const injected = injectEmbedShell(html)
+    assert.ok(injected.includes('__DSH_DIRECTORY_PICKER_BACKEND__'))
+    assert.ok(injected.includes("kind:'browse'"))
+  })
+
   it('caps manifest reads and survives oversized bodies (S5)', async () => {
     assert.equal(await readLimitedText(streamOf('a', 'b'), 16, 1_000), 'ab')
     assert.equal(await readLimitedText(streamOf('a'.repeat(64)), 16, 1_000), undefined)

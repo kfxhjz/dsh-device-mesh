@@ -106,11 +106,10 @@ test('switching hosts takes over the whole DSH shell with the remote host', { ti
     },
   }))
   const [daemon, controller] = await Promise.all([
-    // Model a remotely controlled host that cannot use a chooser on its own
-    // display: DSH then serves the in-app directory browser through the portal.
-    startInstance(homeSet.homes[0]!, 'mirror-daemon', {
-      SSH_CONNECTION: '192.0.2.10 40000 192.0.2.20 22',
-    }),
+    // On macOS this daemon lets DSH sample its native directory-picker backend
+    // (an OS dialog on the daemon's display). The portal must still switch the
+    // embedded page to the in-app directory flow so the controller can pick.
+    startInstance(homeSet.homes[0]!, 'mirror-daemon'),
     startInstance(homeSet.homes[1]!, 'mirror-controller'),
   ])
   const browser = await chromium.launch({ executablePath, headless: true })
@@ -220,6 +219,8 @@ test('switching hosts takes over the whole DSH shell with the remote host', { ti
   }, 30_000, () => 'remote pane iframe stayed blank')
   const frameText = (await frame.evaluate(() => document.body.innerText).catch(() => '')).replace(/\s+/gu, ' ')
   assert.ok(!frameText.includes('cross-site request'), `remote pane hit the portal fence: ${frameText.slice(0, 200)}`)
+  assert.deepEqual(await frame.evaluate(() => (globalThis as { __DSH_DIRECTORY_PICKER_BACKEND__?: unknown }).__DSH_DIRECTORY_PICKER_BACKEND__), { kind: 'browse' },
+    'the embedded page must advertise the in-app directory picker')
 
   // The remote shell owns the full window and its own native sidebar, including
   // the original three workspace controls. No controller mirror is shown.
@@ -254,7 +255,11 @@ test('switching hosts takes over the whole DSH shell with the remote host', { ti
     .click({ timeout: 10_000 })
   const settingsDialog = frame.locator('[data-shortcut-modal="settings"]')
   await settingsDialog.waitFor({ state: 'visible', timeout: 20_000 })
-  await settingsDialog.locator('button[class$="_close"]').first().click()
+  // A signed-out remote can stack its "Get started" dialog over Settings; a
+  // pointer click would wait forever behind that mask. Trigger the dialog's
+  // own close handler and then dismiss the sign-in dialog below.
+  await settingsDialog.locator('button[class$="_close"]').first()
+    .evaluate((button) => { (button as HTMLElement).click() })
   await settingsDialog.waitFor({ state: 'detached', timeout: 10_000 })
   // A signed-out remote opens its "Get started" sign-in dialog underneath the
   // settings panel. Dismiss it so the workspace action is clickable.

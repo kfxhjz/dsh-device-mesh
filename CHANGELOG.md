@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.1.15 - 2026-12-17
+
+### Fixed
+
+- **Add workspace** in the embedded remote host now uses DSH's in-app directory
+  browser instead of opening a native OS chooser on the daemon's display, where
+  the controller could never see or operate it. The embedded page advertises the
+  browse flow, and the daemon host plugin answers its directory-listing and
+  create-directory RPCs from the filesystem when DSH selected the native picker
+  at boot. Local pages keep their original native picker behavior.
+
 ## 0.1.14 - 2026-12-17
 
 ### Changed

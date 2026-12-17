@@ -13,7 +13,7 @@ one-time pairing, any paired device can open another device's full DSH Web UI �
 conversations, approvals, terminal, files and settings — as if you were sitting
 in front of it.
 
-> Status: developer preview (`v0.1.14`), targeting DSH `0.3.0-rc.2`.
+> Status: developer preview (`v0.1.15`), targeting DSH `0.3.0-rc.2`.
 > Design and security model: [docs/DESIGN.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/DESIGN.md).
 > Wire protocol: [docs/PROTOCOL.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/PROTOCOL.md).
 
@@ -336,9 +336,11 @@ the pending request automatically.
   Paired devices → Open remote control** enters the same host context. The
   controller's host selector stays above the remote sidebar's New Session row,
   and **This device** returns to the local shell (still mounted, so drafts and
-  state survive). Right-sidebar Browser tab and the system browser remain
-  fallbacks. **This device** — the local **Devices** panel is where pairing and
-  device management live.
+  state survive). **Add workspace** in the embedded shell uses DSH's in-app
+  directory browser even when the daemon would otherwise choose a native OS
+  chooser on its own display. Right-sidebar Browser tab and the system browser
+  remain fallbacks; the local **Devices** panel is where pairing and device
+  management live.
 - GUI assets are content-addressed and cached under `$DSH_HOME/device-mesh/portal-cache`;
   reopening the same remote build skips the multi-megabyte plugin download.
 - The portal is owner-level control of the peer. Anyone who can reach that

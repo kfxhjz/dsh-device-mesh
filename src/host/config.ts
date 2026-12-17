@@ -24,7 +24,7 @@ function readFallbackPackageVersion(): string {
   } catch {
     // Bundled builds inject `__DSH_DEVICE_MESH_VERSION__` via esbuild define.
   }
-  return '0.1.14'
+  return '0.1.15'
 }
 
 /** Package name; also the Cordis loader row id and client module id. */

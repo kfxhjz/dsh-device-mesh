@@ -36,6 +36,7 @@ import { connectDirect, startDirectListener } from './transport/direct.ts'
 import { connectRelayClient, startRelayDaemon } from './transport/relay.ts'
 import type { MeshTransport, TransportCloseInfo } from '../shared/transport.ts'
 import { WorkspaceProvider } from './workspaces.ts'
+import { installDirectoryPickerBrowseFallback } from './directory-picker-bridge.ts'
 import { createWebApi } from './web-api.ts'
 import type { WebApi } from './web-api.ts'
 
@@ -502,6 +503,13 @@ export async function apply(ctx: HostContextLike, rawConfig?: unknown): Promise<
       // broker/session machinery still ran, so keep the plugin loaded.
       console.warn('[device-mesh] ctx.connection.fetch.register is unavailable; local API disabled')
     }
+    // The portal tells an embedded remote page to use DSH's in-app directory
+    // browser. Make those browse verbs answer even when the Host selected the
+    // native OS picker on its own display (which a controller cannot see).
+    ctx.effect?.(() => {
+      const restore = installDirectoryPickerBrowseFallback(ctx)
+      return () => { restore?.() }
+    }, 'device-mesh: directory picker browse fallback')
   } catch (error) {
     // Do not rely on Cordis rollback: an effect that was already registered may
     // not have disposed the runtime yet when `apply` rejects.
