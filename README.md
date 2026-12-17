@@ -97,10 +97,9 @@ expected to load the same Web client half through the official DSH mobile shell
 or a WebView host.
 
 **Browser requirement for the controller:** the portal's cookie authentication
-needs browser Fetch Metadata (`Sec-Fetch-Site`). Supported: Chromium 88+,
-Firefox 90+, Safari 16.4+ and the Electron shell. Older browsers can still pair
-and manage devices, but cannot open the remote UI; use a supported controller
-browser instead.
+needs browser Fetch Metadata (`Sec-Fetch-Site`). See the [release matrix](RELEASE.md)
+for tested desktop browser versions. A controller without the required metadata
+cannot open the remote UI.
 
 ## How it works
 

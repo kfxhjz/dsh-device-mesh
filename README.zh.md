@@ -63,8 +63,8 @@ DSH 设备网格是一个第三方 DSH 插件（host 插件 + Web client 插件�
 **D** 一行刻意保守：线上协议与 client 半边是平台无关的，但目前没有移动端构建，相机权限与后台保活也尚未适配。Android、iOS 与鸿蒙预计都能通过官方 DSH 移动外壳或 WebView 宿主加载同一套 Web client。
 
 **主控端浏览器要求：** portal 的 cookie 认证需要浏览器提供 Fetch Metadata
-（`Sec-Fetch-Site`）。支持 Chromium 88+、Firefox 90+、Safari 16.4+ 以及 Electron
-外壳。更旧的浏览器仍可配对和管理设备，但无法打开远程 UI，请改用受支持的主控端浏览器。
+（`Sec-Fetch-Site`）。已测试的桌面浏览器版本见[发布检查清单](RELEASE.zh.md)。
+不发送所需元数据的主控端无法打开远程 UI。
 
 ## 工作原理
 
