@@ -9,6 +9,10 @@
 
 ## Unreleased
 
+### 测试（Tests）
+
+- 在 Chrome 和 Firefox 上验证配对后的 portal UI、远端文本帧和设备状态读取。发布矩阵记录可复现的 WebKit 导航失败。
+
 ## 0.1.16 - 2026-12-17
 
 ### 修复（Fixed）

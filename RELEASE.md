@@ -58,6 +58,25 @@ device class; record the OS/DSH version actually used).
 Note any failure with device, DSH version, logs (tokens removed) and the exact
 step; a single failed “remote prompt/approval” item blocks the release.
 
+### Desktop portal browsers
+
+Tested on 2026-12-17 with Ubuntu 24.04, DSH 0.3.0-rc.2 and playwright-core 1.65.2.
+The test pairs two disposable DSH homes, opens the portal, checks the remote shell,
+receives a text frame on `/api/remote.mux` and reads the paired daemon’s device state.
+
+| Browser | Result |
+| --- | --- |
+| Chrome for Testing 159.0.8154.6 | Passed. CI exercises installed Chrome. |
+| Playwright Firefox 159.0 | Passed. CI exercises the pinned Firefox build. |
+| Playwright WebKit 27.2 (Linux) | Paired successfully. The portal returned a 303 redirect, followed by HTTP 403 on the document request. The shell, text frame and device read could not be verified. |
+
+With the [E2E prerequisites](CONTRIBUTING.md#end-to-end-tests) installed, run
+`npm run test:ui` for Chrome. For the other two engines, run
+`npx playwright-core install --with-deps firefox webkit`, then
+`DSH_PORTAL_BROWSER=firefox npm run test:ui` or
+`DSH_PORTAL_BROWSER=webkit npm run test:ui`. The WebKit command exposes the
+current failure. Safari, iOS and minimum browser versions were not tested.
+
 ## 3. Security sign-off
 
 - [ ] The security review findings classified Critical/High are fixed and their

@@ -334,8 +334,8 @@ DSH 原生的 `sidebar.workspaces` 是由 `ui-workspace` 独占的 single slot�
 
 移动端与扫码限制：controller 是 Web 客户端，可以在手机浏览器或 WebView 中工作，但
 仍受 DSH 移动布局约束（抽屉式侧栏、悬停只在 `@media (hover: hover)` 下启用、粗指针
-目标区域）。portal 的 cookie 认证要求浏览器提供 Fetch Metadata（`Sec-Fetch-Site`；Chromium 88+、
-Firefox 90+、Safari 16.4+）；更旧的浏览器只能配对/管理，无法打开远程 UI。扫码使用
+目标区域）。portal 的 cookie 认证要求浏览器提供 Fetch Metadata（`Sec-Fetch-Site`）。
+已验证的桌面浏览器见[发布检查清单](../../RELEASE.zh.md)。扫码使用
 `BarcodeDetector`，可在安全上下文中的 Chromium 系浏览器（包括
 Android Chrome）上使用；iOS 的 Safari 不提供它，鸿蒙浏览器的支持情况未经验证，因此
 保留粘贴链接的兜底方案。没有移动应用或原生相机集成；后台保活、权限以及面向
@@ -356,7 +356,7 @@ Android / iOS / 鸿蒙的原生外壳是另外的工作。深链是尽力而为�
 | Client | `npm test` | 覆盖 client store、normalizers、i18n 字典、QR 与 deep-link helper 的直接单测，sidebar host bar/switcher 的 happy-dom 测试，以及 bundle 是否注册预期 slot、是否没有 host-only import 的静态检查。 |
 | 覆盖率 | `npm run test:coverage` | 同一套测试，统计 `src/**/*.ts`。在 Node 26 上用 `--test-coverage-include-all` 计入从未加载的文件，并强制行/分支/函数门槛 80/72/77。`src/client/index.tsx` 这个 bundle 入口刻意不在统计范围内（include glob 只匹配 `.ts`）；它的接线契约由 bundle 测试覆盖。 |
 | 端到端 | `npm run test:e2e` | 两个隔离的 `dsh web` 实例：插件加载与本地 API；直连配对、SAS 批准、工作区列表与 portal；仅 relay 的配对与 portal；portal WebSocket 文本帧。 |
-| 浏览器 UI | `npm run test:ui`（包含在 `test:e2e` 中） | 无头 Chrome 打开 portal 并启动被控端真实 DSH UI，包括其要求 text 帧的 Remote stream WebSocket；无 Chrome 时 skip。 |
+| 浏览器 UI | `npm run test:ui`（包含在 `test:e2e` 中） | Chrome 打开 portal、接收文本帧并读取配对设备的状态。CI 也运行 Playwright Firefox，发布矩阵记录 WebKit 的手动测试结果；默认的 Chrome 用例在未安装系统浏览器时跳过。 |
 
 真实 paseo-relay 用例是可选的。设置 `PASEO_RELAY_BIN`，或在 `.build/` 下构建 relay；
 没有二进制时该用例会被跳过，而不是失败。mock relay 测试仍会运行，因此普通 checkout

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Tests
+
+- Verify the paired portal in Chrome and Firefox, including a received remote text frame and a device-state read. Document the reproducible WebKit portal navigation failure in the release matrix.
+
 ## 0.1.16 - 2026-12-17
 
 ### Fixed
