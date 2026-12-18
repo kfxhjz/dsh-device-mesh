@@ -245,30 +245,35 @@ test('switching hosts takes over the whole DSH shell with the remote host', { ti
     `the host selector must end above the remote New Session row: ${JSON.stringify({ newSessionTop, iframeTop: iframeBox.y, barBox })}`)
   await page.screenshot({ path: '.test/e2e/evidence/host-context-remote.png', fullPage: false }).catch(() => undefined)
 
-  // Native settings in the remote shell (the account menu is part of that shell).
+  // Native account/settings entry points belong to the remote shell. Do not
+  // open Settings here: a signed-out remote may asynchronously layer its
+  // "Get started" dialog over the page, which would make later clicks time out.
   const accountMenu = frame
     .locator('button[aria-label="Account menu"], button[aria-label="账号菜单"]')
     .first()
   await accountMenu.waitFor({ state: 'visible', timeout: 10_000 })
   await accountMenu.evaluate((button) => { (button as HTMLElement).click() })
-  await frame.getByRole('menuitem', { name: /^(Settings|设置)$/u }).first()
-    .click({ timeout: 10_000 })
-  const settingsDialog = frame.locator('[data-shortcut-modal="settings"]')
-  await settingsDialog.waitFor({ state: 'visible', timeout: 20_000 })
-  // A signed-out remote can stack its "Get started" dialog over Settings; a
-  // pointer click would wait forever behind that mask. Trigger the dialog's
-  // own close handler and then dismiss the sign-in dialog below.
-  await settingsDialog.locator('button[class$="_close"]').first()
-    .evaluate((button) => { (button as HTMLElement).click() })
-  await settingsDialog.waitFor({ state: 'detached', timeout: 10_000 })
-  // A signed-out remote opens its "Get started" sign-in dialog underneath the
-  // settings panel. Dismiss it so the workspace action is clickable.
+  const settingsItem = frame.getByRole('menuitem', { name: /^(Settings|设置)$/u }).first()
+  await settingsItem.waitFor({ state: 'visible', timeout: 10_000 })
+  await frame.locator('body').press('Escape')
+  await settingsItem.waitFor({ state: 'hidden', timeout: 5_000 }).catch(async () => {
+    await accountMenu.evaluate((button) => { (button as HTMLElement).click() })
+    await settingsItem.waitFor({ state: 'hidden', timeout: 5_000 }).catch(() => undefined)
+  })
+
+  // A fresh/signed-out remote may (after a short delay) raise its "Get started"
+  // sign-in dialog above everything. Dismiss it by its own accessible Close
+  // button before opening the directory flow; otherwise a pointer click waits
+  // behind its mask forever even though the native button is visible.
   const onboardingClose = frame
     .locator('button[aria-label="Close"]:visible, button[aria-label="关闭"]:visible')
     .first()
-  if (await onboardingClose.count() > 0) {
-    await onboardingClose.click()
-    await onboardingClose.waitFor({ state: 'detached', timeout: 5_000 })
+  try {
+    await onboardingClose.waitFor({ state: 'visible', timeout: 15_000 })
+  } catch { /* this remote is already signed in / has no onboarding */ }
+  if (await onboardingClose.isVisible().catch(() => false)) {
+    await onboardingClose.evaluate((button) => { (button as HTMLElement).click() })
+    await onboardingClose.waitFor({ state: 'detached', timeout: 5_000 }).catch(() => undefined)
   }
 
   // Add workspace through the remote shell's own native action.
@@ -300,6 +305,95 @@ test('switching hosts takes over the whole DSH shell with the remote host', { ti
     const result = await daemon.api<{ workspaces: Array<{ path: string }> }>('workspaces.refresh', {})
     return result.workspaces.some(workspace => workspace.path === addedPath) ? true : undefined
   }, 20_000, () => 'the remote host did not register the workspace added from the embedded UI')
+
+  // Collapsing the remote sidebar shrinks the controller host strip to an
+  // icon filling the reserved gap in the 56px rail (never leaves it blank).
+  await frame.locator('button[data-sidebar-toggle]:visible').first().click()
+  await waitFor(async () => {
+    const width = await frame.locator('[class$="_sidebarCol"]')
+      .evaluate(column => column.getBoundingClientRect().width)
+    return width < 100 ? true : undefined
+  }, 10_000, () => 'the remote sidebar did not collapse')
+  await waitFor(async () => await bar.evaluate(element =>
+    element.getAttribute('hidden') === null && element.classList.contains('dm-host-context-rail')) ? true : undefined,
+  10_000, () => 'the controller host strip did not compact into the remote rail')
+  assert.equal(await bar.locator('.dm-sidebar-host-rail-icon svg').count(), 1,
+    'the collapsed rail host selector has an icon')
+  const railBox = await bar.boundingBox()
+  assert.ok(railBox !== null && railBox.width <= 60,
+    `the compact host selector fits the 56px rail: ${JSON.stringify(railBox)}`)
+  assert.equal(await bar.locator('.dm-sidebar-host-name').isVisible().catch(() => false), false,
+    'the full host name is hidden in the rail')
+  await page.screenshot({ path: '.test/e2e/evidence/host-context-rail.png', fullPage: false }).catch(() => undefined)
+
+  // The iframe is reused when returning to the same remote; its collapsed rail
+  // state must survive the This device round trip instead of reverting to the
+  // default expanded selector.
+  await bar.locator('[data-device-mesh-host-toggle]').click()
+  await page.locator('[data-dm-host-id="local"]').click()
+  await waitFor(async () => (await root.getAttribute('data-dm-context-hidden')) === null ? true : undefined,
+    15_000, () => 'switching to This device from the collapsed rail failed')
+  assert.equal(await pane.isVisible().catch(() => false), false)
+  await bar.locator('[data-device-mesh-host-toggle]').click()
+  await page.locator(`[data-dm-host-id="${device.deviceId}"]`).click()
+  await pane.waitFor({ state: 'visible', timeout: 30_000 })
+  await waitFor(async () => (await root.getAttribute('data-dm-context-hidden')) !== null ? true : undefined,
+    15_000, () => 'returning to the collapsed remote did not restore its context')
+  await new Promise<void>(resolve => setTimeout(resolve, 350))
+  assert.equal(await bar.evaluate(element =>
+    element.getAttribute('hidden') === null && element.classList.contains('dm-host-context-rail')), true,
+  'the reused remote iframe keeps the host selector in its collapsed rail state')
+  const restoredRailBox = await bar.boundingBox()
+  assert.ok(restoredRailBox !== null && restoredRailBox.width <= 60,
+    `the restored rail selector stays within the rail: ${JSON.stringify(restoredRailBox)}`)
+
+  // The collapsed rail still has the native expand toggle; expanding brings
+  // both the remote sidebar and the full host selector back.
+  await frame.locator('button[data-sidebar-toggle]:visible').first().click()
+  await waitFor(async () => {
+    const width = await frame.locator('[class$="_sidebarCol"]')
+      .evaluate(column => column.getBoundingClientRect().width)
+    return width > 200 ? true : undefined
+  }, 10_000, () => 'the remote sidebar did not expand again')
+  await waitFor(async () => await bar.evaluate(element =>
+    element.getAttribute('hidden') === null && !element.classList.contains('dm-host-context-rail')) ? true : undefined,
+  10_000, () => 'the controller host selector did not expand with the remote sidebar')
+  assert.equal(await bar.locator('.dm-sidebar-host-name').isVisible(), true)
+  assert.equal(await bar.locator('.dm-sidebar-host-rail-icon svg').isVisible(), true,
+    'the expanded host selector also shows the globe icon')
+
+  // A full-screen remote right-sidebar panel (here the bash terminal) covers
+  // the whole window, so the controller host strip must hide while it is open
+  // and return when full screen is left.
+  await frame.locator('button[aria-label="Open right sidebar"]:visible, button[aria-label="打开右侧边栏"]:visible')
+    .first().click()
+  const newTerminal = frame.getByRole('button', { name: /^(New terminal|新建终端)/u }).first()
+  await newTerminal.waitFor({ state: 'visible', timeout: 20_000 })
+  await newTerminal.click()
+  const enterFullscreen = frame.locator('button[aria-label="Fullscreen"]:visible, button[aria-label="全屏"]:visible').first()
+  await enterFullscreen.waitFor({ state: 'visible', timeout: 20_000 })
+  await enterFullscreen.click()
+  await frame.locator('[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]')
+    .waitFor({ state: 'visible', timeout: 10_000 })
+  await bar.waitFor({ state: 'hidden', timeout: 10_000 })
+  await frame.locator('button[aria-label="Exit fullscreen"]:visible, button[aria-label="退出全屏"]:visible').first().click()
+  await frame.locator('[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]')
+    .waitFor({ state: 'detached', timeout: 10_000 })
+  await bar.waitFor({ state: 'visible', timeout: 10_000 })
+  // DSH keeps background sessions' right-sidebar panels mounted but hidden.
+  // A retained fullscreen marker must not hide the current host selector.
+  await frame.evaluate(() => {
+    const hiddenPanel = document.createElement('div')
+    hiddenPanel.id = 'dm-e2e-hidden-fullscreen'
+    hiddenPanel.hidden = true
+    hiddenPanel.setAttribute('data-sidebar-right-panel', 'fullscreen')
+    hiddenPanel.setAttribute('data-sidebar-right-open', '')
+    document.body.append(hiddenPanel)
+  })
+  await new Promise<void>(resolve => setTimeout(resolve, 400))
+  assert.equal(await bar.isVisible(), true,
+    'a hidden retained fullscreen panel must not hide the current host selector')
+  await frame.evaluate(() => { document.getElementById('dm-e2e-hidden-fullscreen')?.remove() })
 
   // Return to This device from the same always-present host selector.
   await bar.locator('[data-device-mesh-host-toggle]').click()

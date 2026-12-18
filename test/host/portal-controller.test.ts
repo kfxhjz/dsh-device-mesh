@@ -1179,6 +1179,9 @@ describe('portal-controller: header helpers', () => {
     const injected = injectEmbedShell(html)
     assert.ok(injected.includes('__DSH_DIRECTORY_PICKER_BACKEND__'))
     assert.ok(injected.includes("kind:'browse'"))
+    assert.ok(injected.includes("kind:'sidebar-layout'"))
+    assert.ok(injected.includes('dsh-device-mesh-remote-embed'))
+    assert.ok(injected.includes('data-sidebar-right-panel="fullscreen"'))
   })
 
   it('caps manifest reads and survives oversized bodies (S5)', async () => {

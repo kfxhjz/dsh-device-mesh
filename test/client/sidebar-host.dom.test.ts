@@ -505,6 +505,33 @@ test('a visible remote pane takes over the shell and lifts the host selector abo
     assert.equal(bar.parentElement, document.body)
     assert.equal(bar.classList.contains('dm-host-context-bar'), true)
 
+    const remoteFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(remoteFrame)
+    const dispatchLayout = (data: Record<string, unknown>, options: { source?: Window; origin?: string } = {}): void => {
+      window.dispatchEvent(new window.MessageEvent('message', {
+        data,
+        source: (options.source ?? remoteFrame.contentWindow) as Window,
+        origin: options.origin ?? 'http://127.0.0.1:41111',
+      }))
+    }
+    // A message from any window other than the embedded remote document must
+    // not be allowed to change the host selector's layout state.
+    dispatchLayout({ source: 'dsh-device-mesh-remote-embed', kind: 'sidebar-layout', expanded: false }, { source: window })
+    assert.equal(bar.hidden, false)
+    assert.equal(bar.classList.contains('dm-host-context-rail'), false)
+    dispatchLayout({ source: 'dsh-device-mesh-remote-embed', kind: 'sidebar-layout', expanded: false })
+    assert.equal(bar.hidden, false, 'collapsed remote rail keeps a compact host selector')
+    assert.equal(bar.classList.contains('dm-host-context-rail'), true)
+    assert.ok(bar.querySelector('.dm-sidebar-host-rail-icon svg'), 'the rail selector has an icon')
+    dispatchLayout({ source: 'dsh-device-mesh-remote-embed', kind: 'sidebar-layout', expanded: true })
+    assert.equal(bar.classList.contains('dm-host-context-rail'), false)
+    assert.equal(bar.hidden, false, 'expanding the remote sidebar restores the controller host strip')
+    dispatchLayout({ source: 'dsh-device-mesh-remote-embed', kind: 'sidebar-layout', expanded: true, fullscreen: true })
+    assert.equal(bar.hidden, true, 'a fullscreen remote right-sidebar panel covers the controller host strip')
+    assert.equal(bar.classList.contains('dm-host-context-rail'), false)
+    dispatchLayout({ source: 'dsh-device-mesh-remote-embed', kind: 'sidebar-layout', expanded: true, fullscreen: false })
+    assert.equal(bar.hidden, false, 'leaving fullscreen restores the controller host strip')
+
     disposeRemotePane()
     assert.equal(root.hasAttribute('data-dm-context-hidden'), false)
     assert.equal(bar.classList.contains('dm-host-context-bar'), false)

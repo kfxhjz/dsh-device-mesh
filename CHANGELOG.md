@@ -13,6 +13,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Verify the paired portal in Chrome and Firefox, including a received remote text frame and a device-state read. Document the reproducible WebKit portal navigation failure in the release matrix.
 
+## 0.1.16 - 2026-12-17
+
+### Fixed
+
+- The host selector now follows DSH's sidebar and right-sidebar layout. In the
+  collapsed remote rail it stays reachable as a compact globe icon with the
+  host's status dot, opening the same host menu instead of leaving the reserved
+  76px gap blank; the same globe is shown in the expanded selector before the
+  status dot and host name. A full-screen remote right-sidebar panel (for
+  example the bash terminal) hides the selector until full screen is left, and
+  the local sidebar rail hides the bar with an explicit `display: none` rule.
+- Returning to the same remote host after visiting **This device** keeps the
+  reused iframe's collapsed/expanded layout state. Hidden right-sidebar panels
+  retained for background sessions no longer count as fullscreen, and layout
+  messages are accepted only from the embedded remote document.
+
 ## 0.1.15 - 2026-12-17
 
 ### Fixed

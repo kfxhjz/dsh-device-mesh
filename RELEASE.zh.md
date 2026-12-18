@@ -90,7 +90,7 @@ WebKit 命令可复现上述失败。本次未验证 Safari、iOS 或浏览器�
 - [ ] `npm pack` 产物装进临时 `DSH_HOME` 并成功启动一次：
 
   ```sh
-  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.15.tgz
+  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.16.tgz
   DSH_HOME=... dsh web --no-open --port 0
   ```
 
