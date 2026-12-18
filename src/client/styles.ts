@@ -568,6 +568,9 @@ textarea.dm-input { resize: vertical; min-height: 72px; }
   padding-top: 6px;
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
+/* The bar is collapsible in both local and remote modes: hidden must win over
+   the display:flex above (the HTML hidden attribute is only a UA style). */
+.dm-sidebar-host[hidden] { display: none !important; }
 /* A remote host takes over the window. Keeping the local shell mounted under
    the pane preserves drafts; hiding it also stops local shortcuts and clicks. */
 #root[data-dm-context-hidden] { display: none !important; }
@@ -588,6 +591,45 @@ textarea.dm-input { resize: vertical; min-height: 72px; }
   border-top: 0;
 }
 .dm-sidebar-host.dm-host-context-bar .dm-sidebar-host-view { display: none !important; }
+/* In the collapsed 56px remote rail, fill the reserved 76px slot as a compact
+   host icon instead of leaving a blank gap. Clicking it opens the same host
+   menu; the host name and chevron return when the sidebar expands. */
+.dm-sidebar-host.dm-host-context-rail {
+  width: 56px;
+  height: 76px;
+  padding: 0;
+  justify-content: center;
+  align-items: center;
+  overflow: visible;
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
+}
+.dm-sidebar-host.dm-host-context-rail .dm-sidebar-host-head { display: none; }
+.dm-sidebar-host.dm-host-context-rail .dm-sidebar-host-current {
+  position: relative;
+  justify-content: center;
+  width: 36px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0;
+  gap: 0;
+}
+.dm-sidebar-host.dm-host-context-rail .dm-sidebar-host-name,
+.dm-sidebar-host.dm-host-context-rail .dm-host-chevron { display: none; }
+.dm-sidebar-host.dm-host-context-rail .dm-host-dot {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 6px;
+  height: 6px;
+  border: 2px solid var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
+  box-sizing: content-box;
+}
+.dm-sidebar-host-rail-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
 .dm-sidebar-host-head {
   display: flex;
   align-items: center;

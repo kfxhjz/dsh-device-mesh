@@ -94,6 +94,30 @@ function findNewSessionRow(): HTMLElement | null {
   return document.querySelector<HTMLElement>('[class$="_newSessionRow"]')
 }
 
+/** Compact host-selector glyph shown in the collapsed remote sidebar rail. */
+function hostRailGlyph(): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('width', '18')
+  svg.setAttribute('height', '18')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.8')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  for (const d of [
+    'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18Z',
+    'M3 12h18',
+    'M12 3c2.5 2.5 4 5.6 4 9s-1.5 6.5-4 9c-2.5-2.5-4-5.6-4-9s1.5-6.5 4-9Z',
+  ]) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    path.setAttribute('d', d)
+    svg.append(path)
+  }
+  return svg
+}
+
 function hostsOf(snapshot: ReturnType<typeof getMeshSnapshot>): { hosts: readonly HostView[]; selected: string } {
   const state = snapshot.state
   const selected = getSelectedHost()
@@ -160,6 +184,8 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   let hostContextActive = false
   let contextOpenFor: string | null = null
   let remoteHost: string | null = null
+  let remoteSidebarExpanded = true
+  let remoteFullscreenPanel = false
   let remoteRequestedFor: string | null = null
   let lastRemoteRefreshAt = 0
   let remoteRefreshing = false
@@ -576,6 +602,11 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     }
     if (toggle === null) return
     toggle.textContent = ''
+    const railIcon = document.createElement('span')
+    railIcon.className = 'dm-sidebar-host-rail-icon'
+    railIcon.setAttribute('aria-hidden', 'true')
+    railIcon.append(hostRailGlyph())
+    toggle.append(railIcon)
     if (current === undefined) {
       toggle.append(span('dm-sidebar-host-name', options.t('host.local')))
       return
@@ -1466,10 +1497,14 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     // `dm-remote-mode` and would measure 0px, which made the next tick treat
     // the expanded sidebar as a rail and hide the whole mirror. The native
     // root keeps the sidebar width regardless of which children are visible.
-    const wide = hostContextActive || nativeRoot.getBoundingClientRect().width > 80
+    const nativeWide = nativeRoot.getBoundingClientRect().width > 80
+    const rail = hostContextActive && !remoteSidebarExpanded && !remoteFullscreenPanel
     nativeRoot.classList.toggle('dm-remote-mode', active)
     // The sidebar rail is 56px wide; the injected bar/mirror are wide-only.
-    if (bar !== null) bar.hidden = !wide
+    if (bar !== null) {
+      bar.classList.toggle('dm-host-context-rail', rail)
+      bar.hidden = hostContextActive ? remoteFullscreenPanel : !nativeWide
+    }
     if (remoteRoot !== null) remoteRoot.hidden = !active
     updateRemoteBounds()
   }
@@ -1791,6 +1826,31 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   document.addEventListener('click', onClickDocument, true)
   const onRemotePaneVisibility = (): void => { renderAll() }
   window.addEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
+  const onRemoteSidebarLayout = (event: MessageEvent): void => {
+    // Only the visible embedded remote document may control its host strip.
+    // The iframe is kept across host switches, so its layout state is not
+    // reset on remoteHost changes; that keeps a collapsed A → This device → A
+    // round trip consistent without a reload.
+    const remoteFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    if (remoteFrame === null || event.source !== remoteFrame.contentWindow) return
+    try {
+      if (event.origin !== new URL(remoteFrame.src).origin) return
+    } catch {
+      return
+    }
+    const data = event.data as unknown
+    if (typeof data !== 'object' || data === null) return
+    const message = data as { source?: unknown; kind?: unknown; expanded?: unknown; fullscreen?: unknown }
+    if (message.source !== 'dsh-device-mesh-remote-embed'
+      || message.kind !== 'sidebar-layout'
+      || typeof message.expanded !== 'boolean') return
+    const fullscreen = message.fullscreen === true
+    if (remoteSidebarExpanded === message.expanded && remoteFullscreenPanel === fullscreen) return
+    remoteSidebarExpanded = message.expanded
+    remoteFullscreenPanel = fullscreen
+    syncNativeMode()
+  }
+  window.addEventListener('message', onRemoteSidebarLayout)
   const unsubscribeMesh = subscribeMesh(() => { ensure(); renderAll() })
   const unsubscribeHost = subscribeHost(() => { renderAll() })
   const interval = window.setInterval(() => {
@@ -1824,6 +1884,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     document.removeEventListener('click', onClickDocument, true)
     document.removeEventListener('input', onSearchInput, true)
     window.removeEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
+    window.removeEventListener('message', onRemoteSidebarLayout)
     remoteRoot?.removeEventListener('wheel', onRemoteWheel)
     unsubscribeMesh()
     unsubscribeHost()

@@ -354,7 +354,39 @@ export function injectEmbedShell(
   // the native backend at boot; the daemon's host plugin answers its listing
   // RPCs via a filesystem fallback while the mounted backend is native.
   const forceBrowseDirectoryPicker = "try{globalThis.__DSH_DIRECTORY_PICKER_BACKEND__={kind:'browse'}}catch{}"
-  const injection = `<script>document.documentElement.dataset.dmEmbed='1';${forceBrowseDirectoryPicker}${remember}${rememberNew}</script><style id="dm-embed-shell">${css}</style>`
+  const reportSidebarLayout = `(function(){
+    var last;
+    var lastExpanded=true;
+    function visible(node){
+      var rect=node.getBoundingClientRect();
+      return rect.width>0&&rect.height>0;
+    }
+    function measure(){
+      var expanded=lastExpanded;
+      var columns=document.querySelectorAll('[class$="_sidebarCol"]');
+      for(var i=0;i<columns.length;i++){
+        if(!visible(columns[i]))continue;
+        expanded=columns[i].getBoundingClientRect().width>80;
+        break;
+      }
+      var fullscreen=false;
+      var panels=document.querySelectorAll('[data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]');
+      for(var j=0;j<panels.length;j++){
+        if(visible(panels[j])){fullscreen=true;break;}
+      }
+      var state=expanded+'|'+fullscreen;
+      if(state===last)return;
+      last=state;
+      lastExpanded=expanded;
+      try{parent.postMessage({source:'dsh-device-mesh-remote-embed',kind:'sidebar-layout',expanded:expanded,fullscreen:fullscreen},'*')}catch(e){}
+    }
+    measure();
+    window.addEventListener('resize',measure);
+    document.addEventListener('DOMContentLoaded',measure,{once:true});
+    window.addEventListener('load',measure,{once:true});
+    setInterval(measure,100);
+  })()`
+  const injection = `<script>document.documentElement.dataset.dmEmbed='1';${forceBrowseDirectoryPicker}${remember}${rememberNew};${reportSidebarLayout}</script><style id="dm-embed-shell">${css}</style>`
   const index = html.search(/<\/head>/iu)
   return index < 0 ? `${injection}${html}` : `${html.slice(0, index)}${injection}${html.slice(index)}`
 }
