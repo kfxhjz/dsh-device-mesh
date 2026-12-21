@@ -2,7 +2,7 @@
 
 [English](../PROTOCOL.md) | 简体中文
 
-状态：**wire protocol v1 稳定版**（插件 `0.1.16`）。本文是实现与安全评审的规范依据，
+状态：**wire protocol v1 稳定版**（插件 `0.1.17`）。本文是实现与安全评审的规范依据，
 `src/shared/protocol.ts` 是这份契约的可执行形式。
 
 ## 目录
@@ -359,10 +359,13 @@ portal 让 controller 的浏览器打开 **完整的远端 DSH Web UI**，而不
   `OPTIONS`，其他返回 `405`；token/cookie 缺失或错误返回 `403`。portal 会从所有
   转发 path（含 WebSocket 与非 GET 请求）中剥离 `?token=`，因此能力令牌不会进入
   daemon 的请求 path、`Referer` 或日志。
-- 空闲 30 分钟后自动关闭，设备被 forget 或撤销时也会关闭。短暂的网格会话断开不会
-  销毁 portal 或其能力 URL：期间请求返回 `502`，controller 自动重连后 broker 把新
-  会话交给同一 portal，因此同一个标签页无需重新打开即可恢复。URL、token、cookie
-  不进入日志或审计。
+- 没有已连接浏览器 WebSocket 的 portal 在空闲 30 分钟后自动关闭；设备被 forget
+  或撤销时总会关闭。远端 UI 页面仍连接时（包括笔记本长时间休眠后），即使页面
+  没有新消息，portal 也保持存活。若 Host 仍然丢失了 portal（例如 Host 重启），
+  客户端会为仍然可见的远端面板重新申请 portal 并重新加载，而不是把 iframe
+  留在失效的回环 URL 上。短暂的网格会话断开不会销毁 portal 或其能力 URL：期间
+  请求返回 `502`，controller 自动重连后 broker 把新会话交给同一 portal，因此
+  同一个标签页无需重新打开即可恢复。URL、token、cookie 不进入日志或审计。
 
 ### 7.2 HTTP 转发
 

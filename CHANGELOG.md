@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.1.17 - 2026-12-21
+
+### Fixed
+
+- Remote hosts no longer stay stuck on “Connecting” after a laptop wakes from
+  sleep. An attached remote UI WebSocket now keeps its portal alive through
+  idle checks, so a quiet page is not torn down underneath the user; if the
+  Host nevertheless loses the portal (for example after an idle close or Host
+  restart), the controller automatically opens a fresh portal for the visible
+  remote pane and reloads it instead of leaving the iframe retrying a dead
+  loopback URL. A failed reopen is retried with backoff, and a new capability
+  token reloads the iframe even when the OS reuses the same portal port.
+
 ## 0.1.16 - 2026-12-17
 
 ### Fixed

@@ -54,6 +54,8 @@ let barNode: HTMLElement | null = null
 let titleNode: HTMLElement | null = null
 let currentDeviceId: string | null = null
 let currentPortalOrigin: string | null = null
+/** Origin plus capability token of the portal URL currently loaded in the iframe. */
+let currentPortalIdentity: string | null = null
 let loaded = false
 let activeSession: string | null = null
 let pendingSession: string | null = null
@@ -116,6 +118,20 @@ export function canShowRemotePane(): boolean {
 function originOf(url: string): string | null {
   try {
     return new URL(url).origin
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Identity of one portal capability URL. A reopened portal can reuse the OS
+ * port (same origin) with a different token; that is a new capability and the
+ * iframe must reload rather than continue with the old cookie.
+ */
+function portalIdentityOf(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    return `${parsed.origin}#${parsed.searchParams.get('token') ?? ''}`
   } catch {
     return null
   }
@@ -390,10 +406,13 @@ export function showRemotePane(
   if (externalButton !== null) externalButton.textContent = paneStrings.openExternal
   if (closeButton !== null) closeButton.textContent = paneStrings.close
   const nextOrigin = originOf(url)
+  const nextIdentity = portalIdentityOf(url)
   const sameDevice = currentDeviceId === deviceId
     && loaded
     && currentPortalOrigin !== null
     && currentPortalOrigin === nextOrigin
+    && currentPortalIdentity !== null
+    && currentPortalIdentity === nextIdentity
   if (currentDeviceId !== deviceId) activeSession = null
   currentDeviceId = deviceId
   titleNode.textContent = deviceName
@@ -426,6 +445,7 @@ export function showRemotePane(
     }
   } else {
     currentPortalOrigin = nextOrigin
+    currentPortalIdentity = nextIdentity
     loaded = false
     pendingAction = action ?? null
     pendingSession = action === undefined && newSession === undefined && sessionId !== undefined && sessionId.length > 0
@@ -488,6 +508,7 @@ export function disposeRemotePane(): void {
   loadingNode = null
   currentDeviceId = null
   currentPortalOrigin = null
+  currentPortalIdentity = null
   loaded = false
   activeSession = null
   pendingSession = null

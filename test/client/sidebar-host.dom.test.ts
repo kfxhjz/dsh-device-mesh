@@ -474,6 +474,11 @@ test('remote pane strips dm-embed for external URLs and reloads when portal orig
     iframe.dispatchEvent(new window.Event('load') as unknown as Event)
     assert.equal(showRemotePane('dm_remote', 'Studio', 'http://127.0.0.1:42222/?token=t2', 's2'), true)
     assert.match(iframe.src, /^http:\/\/127\.0\.0\.1:42222\//u, 'new portal port must reload iframe')
+    // A reopened portal may reuse the same OS port with a fresh capability
+    // token. The old cookie must not be carried into the new portal.
+    iframe.dispatchEvent(new window.Event('load') as unknown as Event)
+    assert.equal(showRemotePane('dm_remote', 'Studio', 'http://127.0.0.1:42222/?token=t3', 's2'), true)
+    assert.match(iframe.src, /[?&]token=t3(?:&|$)/u, 'a new capability token must reload iframe even on the same origin')
   } finally {
     disposeRemotePane()
   }
@@ -539,6 +544,74 @@ test('a visible remote pane takes over the shell and lifts the host selector abo
   } finally {
     disposeRemotePane()
     teardown()
+  }
+})
+
+test('reopens a visible remote pane when the Host no longer serves its portal', async () => {
+  setupDom()
+  const portals = STATE.portals as unknown as Array<{ deviceId: string; url: string }>
+  portals.push({ deviceId: 'dm_remote', url: 'http://127.0.0.1:41111/?token=t1' })
+  setSelectedHost('dm_remote')
+  await refreshMeshState()
+  document.body.innerHTML = '<div id="root"><div class="x_centerCol"></div></div>'
+  assert.equal(showRemotePane('dm_remote', 'Studio', 'http://127.0.0.1:41111/?token=t1'), true)
+
+  const opened: string[] = []
+  const teardown = mountSidebarHost({
+    t: (key: string) => key,
+    openDevices: () => {},
+    openPortal: (deviceId: string) => { opened.push(deviceId) },
+    connectDevice: () => {},
+  })
+  try {
+    assert.deepEqual(opened, [], 'an existing live portal is reused')
+
+    // This is what the client sees after the portal idle-closed during sleep
+    // (or after a Host restart): the iframe is still visible, but the Host's
+    // portal list no longer contains it.
+    portals.length = 0
+    await refreshMeshState()
+    assert.deepEqual(opened, ['dm_remote'], 'a missing portal must be reopened for the visible pane')
+  } finally {
+    portals.splice(0, portals.length)
+    teardown()
+    disposeRemotePane()
+  }
+})
+
+test('retries a rejected portal reopen for the visible remote pane', async () => {
+  setupDom()
+  const portals = STATE.portals as unknown as Array<{ deviceId: string; url: string }>
+  portals.push({ deviceId: 'dm_remote', url: 'http://127.0.0.1:41111/?token=t1' })
+  setSelectedHost('dm_remote')
+  await refreshMeshState()
+  document.body.innerHTML = '<div id="root"><div class="x_centerCol"></div></div>'
+  assert.equal(showRemotePane('dm_remote', 'Studio', 'http://127.0.0.1:41111/?token=t1'), true)
+
+  let attempts = 0
+  const teardown = mountSidebarHost({
+    t: (key: string) => key,
+    openDevices: () => {},
+    openPortal: () => {
+      attempts += 1
+      // First reopen loses a race with another session blip; the retry wins.
+      return Promise.resolve(attempts > 1)
+    },
+    connectDevice: () => {},
+  })
+  try {
+    portals.length = 0
+    await refreshMeshState()
+    assert.equal(attempts, 1, 'the disappeared portal triggers one immediate reopen')
+    const deadline = Date.now() + 4_000
+    while (attempts < 2 && Date.now() < deadline) {
+      await new Promise<void>(resolve => setTimeout(resolve, 25))
+    }
+    assert.equal(attempts, 2, 'a failed reopen is retried with backoff')
+  } finally {
+    portals.splice(0, portals.length)
+    teardown()
+    disposeRemotePane()
   }
 })
 

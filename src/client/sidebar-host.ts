@@ -27,7 +27,7 @@ export interface SidebarHostOptions {
     sessionId?: string,
     newSession?: RemoteNewSessionRequest,
     action?: RemotePaneActionRequest,
-  ) => void
+  ) => unknown
   /** Ask the host to reconnect an offline device. */
   readonly connectDevice: (deviceId: string) => void
 }
@@ -183,6 +183,14 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   let disposed = false
   let hostContextActive = false
   let contextOpenFor: string | null = null
+  /**
+   * Device whose portal was last observed in a loaded Host snapshot while its
+   * pane was visible. A later snapshot missing that portal is the signal to
+   * reopen it exactly once (instead of hammering portal.open on every poll).
+   */
+  let portalSeenFor: string | null = null
+  let portalRetryTimer: ReturnType<typeof setTimeout> | undefined
+  let portalRetryAttempt = 0
   let remoteHost: string | null = null
   let remoteSidebarExpanded = true
   let remoteFullscreenPanel = false
@@ -633,6 +641,33 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     }
     card.append(button('dm-remote-action', options.t('remote.manage'), () => { options.openDevices() }))
     return card
+  }
+
+  const clearPortalRetry = (): void => {
+    if (portalRetryTimer === undefined) return
+    clearTimeout(portalRetryTimer)
+    portalRetryTimer = undefined
+  }
+
+  /**
+   * Retry a portal open that failed or hung (for example when the relay blips
+   * again right after wake). The visible pane must not be stranded on the old
+   * dead URL just because the first reopen attempt lost a race.
+   */
+  const schedulePortalRetry = (deviceId: string): void => {
+    if (disposed) return
+    clearPortalRetry()
+    const attempt = portalRetryAttempt
+    portalRetryAttempt = Math.min(attempt + 1, 5)
+    const delay = Math.min(30_000, 1_000 * 2 ** attempt)
+    portalRetryTimer = setTimeout(() => {
+      portalRetryTimer = undefined
+      if (disposed || getSelectedHost() !== deviceId || remotePaneDevice() !== deviceId) return
+      // Let renderAll go through its normal open path again. If the portal has
+      // appeared meanwhile, the loaded snapshot sets contextOpenFor right back.
+      contextOpenFor = null
+      renderAll()
+    }, delay)
   }
 
   interface NativeRowStyle {
@@ -1532,6 +1567,9 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     remoteHost = device === undefined ? null : device.deviceId
     if (remoteHost !== previous) {
       contextOpenFor = null
+      portalSeenFor = null
+      portalRetryAttempt = 0
+      clearPortalRetry()
       lastRemoteRefreshAt = 0
       remoteRefreshing = false
       remoteError = null
@@ -1569,9 +1607,31 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     syncContextLayout()
     if (device === undefined) {
       contextOpenFor = null
+      portalSeenFor = null
+      portalRetryAttempt = 0
+      clearPortalRetry()
     } else if (remotePaneDevice() === device.deviceId) {
-      contextOpenFor = device.deviceId
-    } else if (device.status === 'online' && !device.revoked && contextOpenFor !== device.deviceId) {
+      // The pane can outlive the Host-side portal it points at: an idle portal
+      // may close while the laptop sleeps, or the Host may restart and lose
+      // every portal. Keep reusing the iframe only while the current state
+      // snapshot still lists a portal for this device; otherwise fall through
+      // to the normal open path so the remote UI is not left retrying a dead
+      // loopback URL forever.
+      const portal = snapshot.state?.portals.find(item => item.deviceId === device.deviceId)
+      if (portal !== undefined) {
+        portalSeenFor = device.deviceId
+        contextOpenFor = device.deviceId
+        portalRetryAttempt = 0
+        clearPortalRetry()
+      } else if (!snapshot.loading && portalSeenFor === device.deviceId) {
+        // Consume the disappearance once. The transient loading snapshot and
+        // the in-flight portal.open must not trigger another request.
+        portalSeenFor = null
+        contextOpenFor = null
+      }
+    }
+    if (device !== undefined && device.status === 'online' && !device.revoked
+      && contextOpenFor !== device.deviceId) {
       contextOpenFor = device.deviceId
       const remembered = lastSession(device.deviceId)
       const sessionId = remembered !== null
@@ -1580,7 +1640,16 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
         : undefined
       // Selecting a host is the context switch. A newly paired or restored
       // selection reaches this path too, not only a click on the host menu.
-      options.openPortal(device.deviceId, sessionId)
+      const opened = options.openPortal(device.deviceId, sessionId)
+      if (opened !== null && typeof opened === 'object' && 'then' in opened) {
+        void Promise.resolve(opened as PromiseLike<unknown>).then((ok) => {
+          if (disposed) return
+          if (ok === false) schedulePortalRetry(device.deviceId)
+          else portalRetryAttempt = 0
+        }, () => {
+          if (!disposed) schedulePortalRetry(device.deviceId)
+        })
+      }
     }
     if (!suppressAutoRefresh && device !== undefined) refreshRemoteStatus(device)
     if (menuOpen && menu !== null) {
@@ -1889,6 +1958,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     unsubscribeMesh()
     unsubscribeHost()
     window.clearInterval(interval)
+    clearPortalRetry()
     for (const timer of newSessionRefreshTimers) clearTimeout(timer)
     newSessionRefreshTimers.clear()
     closeMenu()

@@ -122,13 +122,13 @@ export function apply(ctx: ClientContext): void {
     sessionId?: string,
     newSession?: RemoteNewSessionRequest,
     action?: RemotePaneActionRequest,
-  ): void => {
+  ): Promise<boolean> => {
     const target = getMeshSnapshot().state?.devices.find(device => device.deviceId === deviceId)
     // Only pre-open a fallback popup synchronously when the in-shell center
     // pane is unavailable; otherwise every click flashes and closes a blank tab.
     const pending = canShowRemotePane() ? null : openBlankPortalWindow()
-    void meshApi.openPortal(deviceId)
-      .then(async (url) => {
+    return meshApi.openPortal(deviceId)
+      .then(async (url): Promise<boolean> => {
         let targetUrl = url
         if (newSession !== undefined) {
           try {
@@ -155,32 +155,35 @@ export function apply(ctx: ClientContext): void {
           action,
         )) {
           try { pending?.close() } catch { /* already gone */ }
-          return
+          return true
         }
         if (await openRemoteInShell(targetUrl)) {
           try { pending?.close() } catch { /* already gone */ }
-          return
+          return true
         }
         const external = await meshApi.openPortalExternally(targetUrl).catch(() => false)
         if (external) {
           try { pending?.close() } catch { /* already gone */ }
-          return
+          return true
         }
-        if (pending !== null && navigatePortalWindow(pending, targetUrl)) return
+        if (pending !== null && navigatePortalWindow(pending, targetUrl)) return true
         // DSH Desktop denies the in-app window but its handler calls
         // shell.openExternal, so this opens the system browser.
         if (openExternalBrowser(targetUrl)) {
           try { pending?.close() } catch { /* already gone */ }
-          return
+          return true
         }
         if (!openPortalWindow(targetUrl)) {
           try { pending?.close() } catch { /* already gone */ }
           console.warn('[device-mesh] could not open the remote control window')
+          return false
         }
+        return true
       })
-      .catch((error: unknown) => {
+      .catch((error: unknown): boolean => {
         try { pending?.close() } catch { /* already gone */ }
         console.warn('[device-mesh] could not create the remote portal', error)
+        return false
       })
   }
 

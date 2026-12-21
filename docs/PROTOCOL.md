@@ -1,7 +1,7 @@
 # DSH Device Mesh Wire Protocol v1
 [简体中文](zh/PROTOCOL.zh.md) | English
 
-Status: **stable for wire protocol v1** (plugin `0.1.16`). This document is normative;
+Status: **stable for wire protocol v1** (plugin `0.1.17`). This document is normative;
 `src/shared/protocol.ts` is the executable form of the contract.
 
 ## Contents
@@ -389,9 +389,14 @@ browser ──HTTP/WS──▶ controller host plugin (127.0.0.1:<portal-port>)
   `405`, and a missing or wrong token/cookie is `403`. The portal strips `?token=`
   from every forwarded path (including WebSocket and non-GET requests), so the
   capability never reaches the daemon's request path, `Referer` or logs.
-- Idle portals close after 30 minutes and are closed on forget/revoke. A
-  transient mesh-session loss keeps the portal server and its capability URL
-  alive: requests fail with `502` until the controller reconnects, then the
+- A portal with no attached browser WebSocket closes after 30 idle minutes and
+  is always closed on forget/revoke. While a remote UI page is connected
+  (including across a long laptop sleep), the portal stays alive even when that
+  page is quiet. If the Host nevertheless loses a portal — for example after a
+  Host restart — the client requests a fresh portal for the still-visible
+  remote pane and reloads it instead of leaving the iframe on a dead loopback
+  URL. A transient mesh-session loss keeps the portal server and its capability
+  URL alive: requests fail with `502` until the controller reconnects, then the
   broker hands the portal the new session, so the same tab recovers without
   being reopened. URLs, tokens and cookies never enter logs or audit.
 

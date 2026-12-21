@@ -666,6 +666,17 @@ export class PortalController {
     this.actualPort = address.port
     this.idleTimer = setInterval(() => {
       if (this.closed) return
+      // An attached browser WebSocket IS the remote UI being open. Its
+      // ping/pong traffic is handled below the HTTP activity counter, so a
+      // quiet page would otherwise look idle and be closed underneath the
+      // user — most visibly right after a laptop wakes from a long sleep.
+      // Keep the portal alive while any remote page is attached; once the
+      // last page leaves, dispose() touches the clock and the normal idle
+      // window starts again.
+      if (this.clients.size > 0) {
+        this.touch()
+        return
+      }
       if (this.now() - this.lastActivity >= this.idleTimeoutMs) {
         this.logger.debug('device-mesh: closing idle portal')
         void this.close()

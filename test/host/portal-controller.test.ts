@@ -652,6 +652,40 @@ describe('portal-controller: forwarding', () => {
 })
 
 describe('portal-controller: websocket', () => {
+  it('keeps a portal open while the remote UI WebSocket is attached', async () => {
+    // The browser DSH page stays quiet between user actions. Its ping/pong
+    // heartbeat is not HTTP activity, so an open page used to look idle and
+    // was closed underneath the user — especially after a long sleep.
+    const ws = fakeWsExchange()
+    const session = new FakeMeshSession({ ws: async () => ws.exchange })
+    const portal = await PortalController.open({
+      session,
+      deviceId: 'dm_device',
+      token: 'token',
+      idleTimeoutMs: 100,
+    })
+    const socket = new WebSocket(`ws://127.0.0.1:${portal.port}/api/remote.mux?token=token`, {
+      origin: `http://127.0.0.1:${portal.port}`,
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once('open', () => { resolve() })
+        socket.once('error', reject)
+      })
+      // The idle timer checks once per second at its fastest. Wait through
+      // two checks so a slow or busy CI runner cannot accidentally pass the
+      // old (closing) behaviour before its first tick runs.
+      await new Promise(resolve => setTimeout(resolve, 2_300))
+      assert.equal(portal.open, true, 'an attached remote UI must keep the portal alive')
+
+      socket.close()
+      await waitFor(() => !portal.open, 3_000)
+    } finally {
+      socket.close()
+      await portal.close()
+    }
+  })
+
   it('bridges browser WebSocket messages to the mesh session', async () => {
     const ws = fakeWsExchange()
     const session = new FakeMeshSession({

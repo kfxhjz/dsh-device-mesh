@@ -51,6 +51,7 @@ interface HostState {
   self: { name: string; deviceId: string }
   devices: Array<{ deviceId: string; name: string; status: string }>
   pendingPairings: Array<{ requestId: string }>
+  portals: Array<{ deviceId: string; url: string }>
 }
 
 test('switching hosts takes over the whole DSH shell with the remote host', { timeout: 240_000 }, async (t) => {
@@ -408,6 +409,33 @@ test('switching hosts takes over the whole DSH shell with the remote host', { ti
     const row = hostBar?.nextElementSibling
     return row instanceof HTMLElement && row.className.includes('newSessionRow')
   }), true, 'the restored host selector sits above local New Session again')
+
+  // Regression: a portal can disappear underneath a still-visible remote pane
+  // (idle close after sleep, or a Host restart). Selecting the remote again
+  // reuses the iframe; the controller plugin must notice the Host no longer
+  // serves that portal, ask for a fresh one, and reload the remote UI instead
+  // of retrying a dead loopback URL forever.
+  await bar.locator('[data-device-mesh-host-toggle]').click()
+  await page.locator(`[data-dm-host-id="${device.deviceId}"]`).click()
+  await pane.waitFor({ state: 'visible', timeout: 30_000 })
+  const frameLocator = page.locator('.dm-remote-pane-frame')
+  const beforeSrc = await frameLocator.getAttribute('src')
+  assert.ok(beforeSrc, 'the reused remote pane has a portal URL')
+  await controller.api('portal.close', { deviceId: device.deviceId })
+  await waitFor(async () => {
+    const state = await controller.api<HostState>('state')
+    return state.portals.some(portal => portal.deviceId === device.deviceId) ? true : undefined
+  }, 20_000, () => 'the client did not reopen a portal for the visible remote pane')
+  const afterSrc = await waitFor(async () => {
+    const current = await frameLocator.getAttribute('src')
+    return current !== null && current !== beforeSrc ? current : undefined
+  }, 20_000, () => 'the remote iframe kept the closed portal URL')
+  const reopenedOrigin = new URL(afterSrc).origin
+  const reopenedFrame = await waitFor(() => {
+    const found = page.frames().find(item => item !== page.mainFrame() && item.url().startsWith(reopenedOrigin))
+    return found
+  }, 20_000, () => 'the reopened portal iframe did not load')
+  await reopenedFrame.getByText('Remote Demo Workspace').first().waitFor({ state: 'visible', timeout: 20_000 })
 
   // First top-level portal load must not race the daemon's cold DSH cookie:
   // a 4xx/5xx asset burst leaves the shell stuck on "plugin load failed" until
