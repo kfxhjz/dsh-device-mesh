@@ -7,6 +7,12 @@
 格式基于 [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/)，
 并且本项目遵循 [语义化版本](https://semver.org/spec/v2.0.0.html)。
 
+## Unreleased
+
+### 测试（Tests）
+
+- 在 Chrome 和 Firefox 上验证配对后的 portal UI、远端文本帧和设备状态读取。发布矩阵记录可复现的 WebKit 导航失败。
+
 ## 0.1.18 - 2026-12-24
 
 ### 新增（Added）
@@ -58,10 +64,6 @@
   关闭或 Host 重启而丢失，控制端会为当前可见的远端面板自动重新打开 portal
   并重新加载，而不是让 iframe 一直重试已经失效的回环地址。重新打开失败时会按
   退避重试；即使系统复用了同一个 portal 端口，新能力令牌也会让 iframe 重新加载。
-
-### 测试（Tests）
-
-- 在 Chrome 和 Firefox 上验证配对后的 portal UI、远端文本帧和设备状态读取。发布矩阵记录可复现的 WebKit 导航失败。
 
 ## 0.1.16 - 2026-12-17
 
