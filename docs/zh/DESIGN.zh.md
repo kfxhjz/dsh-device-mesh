@@ -315,9 +315,8 @@ inert，所以本地草稿与订阅不会丢失。远端 pane 可见时，控制
 | 扫码（controller） | Chromium 的 `BarcodeDetector` | 同左 | 同左 | 计划中 / 未实现；`BarcodeDetector`/WebView 行为未验证。 |
 | 生产建议 | 仅内网/Tailscale，或开 relay 后关直连 | 常用 relay | 同 A | 不适用（没有移动端构建）。 |
 
-portal 的 cookie 认证要求浏览器提供 Fetch Metadata（`Sec-Fetch-Site`）：支持
-Chromium 88+、Firefox 90+、Safari 16.4+（以及 Electron 外壳）。更旧的浏览器仍可
-配对和管理设备，但无法打开远程 UI。
+portal 的 cookie 认证要求浏览器提供 Fetch Metadata（`Sec-Fetch-Site`）。
+[发布检查清单](../../RELEASE.zh.md)记录了实际测试的浏览器版本。不发送所需元数据的主控端无法打开远程 UI。
 
 配对按**设备身份**而不是设备类别：任意两台设备都可以双向配对，包括同类设备之间
 （B ↔ B′、C ↔ C′）。桌面版 A/C 仍需手动目视验证 Electron 窗口内的

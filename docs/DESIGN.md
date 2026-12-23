@@ -395,10 +395,10 @@ panel is part of the controller shell.
 | Scan pairing QR (controller) | `BarcodeDetector` on Chromium | Same | Same | Planned / not implemented; `BarcodeDetector`/WebView behavior unverified. |
 | Recommended production mode | LAN/Tailscale, or relay with direct disabled | Relay common | Same as A | Not applicable (no mobile build). |
 
-Portal cookie authentication requires Fetch Metadata (`Sec-Fetch-Site`): supported
-controller browsers are Chromium 88+, Firefox 90+ and Safari 16.4+ (plus the
-Electron shell). Older browsers can pair and manage devices but cannot open the
-remote UI.
+Portal cookie authentication requires Fetch Metadata (`Sec-Fetch-Site`). The
+[release matrix](../RELEASE.md) records the browser builds exercised with the
+paired portal. A controller that does not send the required metadata cannot
+open the remote UI.
 
 Pairing is per **device identity**, not per class: any two devices can be
 paired in either direction, including two devices of the same class

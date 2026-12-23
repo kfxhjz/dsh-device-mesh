@@ -351,8 +351,7 @@ in this repository.
 
 Mobile and scanning limits: the controller is a Web client and works in a mobile browser or WebView, but the
 DSH mobile layout still applies (drawer sidebar, hover gated on `@media (hover: hover)`, coarse-pointer
-targets). Portal cookie authentication requires Fetch Metadata (`Sec-Fetch-Site`; Chromium 88+,
-Firefox 90+, Safari 16.4+); older browsers can only pair/manage, not open the remote UI. QR scanning uses `BarcodeDetector`, available on Chromium-based browsers (including Android Chrome)
+targets). Portal cookie authentication requires Fetch Metadata (`Sec-Fetch-Site`). See the [release matrix](../RELEASE.md) for the desktop engines exercised by the portal test. QR scanning uses `BarcodeDetector`, available on Chromium-based browsers (including Android Chrome)
 in a secure context; Safari on iOS does not provide it and HarmonyOS browser support is unverified, so keep the
 paste-link fallback. There is no mobile application or native camera integration; background keep-alive,
 permissions and a native shell for Android / iOS / HarmonyOS are separate work. Deep links are best effort:
@@ -373,7 +372,7 @@ portal, DSH wiring or the client boot graph.
 | Client | `npm test` | Direct unit tests for the client store, normalizers, i18n dictionaries, QR and deep-link helpers, a happy-dom test for the sidebar host bar/switcher, plus static checks that the bundle registers the expected slots and has no host-only imports. |
 | Coverage | `npm run test:coverage` | The same suites over `src/**/*.ts`. `--test-coverage-include-all` counts never-loaded files and enforces 80/72/77 line/branch/function thresholds on Node 26. The `src/client/index.tsx` bundle entry is deliberately out of scope (the include glob is `.ts`-only); its wiring contract is covered by the bundle test. |
 | End-to-end | `npm run test:e2e` | Two isolated `dsh web` instances: plugin load and local API; direct pairing, SAS approval, workspace list and portal; relay-only pairing and portal; portal WebSocket text frames. |
-| Browser UI | `npm run test:ui` (part of `test:e2e`) | Headless Chrome opens the portal and boots the daemon's real DSH UI, including its text-frame Remote stream WebSocket; skips without Chrome. |
+| Browser UI | `npm run test:ui` (part of `test:e2e`) | Chrome opens the portal, receives a text frame and reads the paired daemon’s state. CI also runs Playwright Firefox. The release matrix records the manual WebKit result. The default Chrome case skips without a system browser. |
 
 The real paseo-relay case is optional. Set `PASEO_RELAY_BIN`, or build the relay under `.build/`; without the
 binary the case is skipped, not failed. Mock-relay tests still run, so transport regressions are caught in a

@@ -114,6 +114,13 @@ jobs:
           DSH_CLI: dsh
           CHROME_PATH: /usr/bin/google-chrome
         run: npm run test:e2e
+      - name: Install the pinned Firefox build
+        run: npx playwright-core install --with-deps firefox
+      - name: Check the portal in Firefox
+        env:
+          DSH_CLI: dsh
+          DSH_PORTAL_BROWSER: firefox
+        run: npm run test:ui
       - name: Upload E2E evidence
         if: always()
         uses: actions/upload-artifact@v7

@@ -207,7 +207,10 @@ local `/api/device-mesh` route. It needs a DSH CLI:
   `dsh` on `PATH`.
 - The browser UI case launches headless Chrome (Playwright drives the installed
   Chrome, no browser download). Set `CHROME_PATH` if it is not in a standard
-  location; the case skips otherwise.
+  location; the case skips otherwise. To reproduce the other engines in the [release matrix](RELEASE.md), run
+  `npx playwright-core install --with-deps firefox webkit`, then
+  `DSH_PORTAL_BROWSER=firefox npm run test:ui` and
+  `DSH_PORTAL_BROWSER=webkit npm run test:ui`. A missing selected engine fails the run.
 - Run `npm run release:check` before a release; it runs `RELEASE.md`'s automated
   gate (build, typecheck, unit, E2E, pack).
 - The relay case needs a paseo-relay binary. Set `PASEO_RELAY_BIN` to its path,
