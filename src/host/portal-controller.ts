@@ -47,6 +47,14 @@ const PORTAL_WS_HEARTBEAT_MS = 20_000
 /** Drop a browser WebSocket whose outbound queue grows past this many bytes. */
 const MAX_BROWSER_WS_BUFFERED_BYTES = 8 * 1024 * 1024
 
+/**
+ * Origin-only referrer for portal pages and redirects. Browsers that do not
+ * send Fetch Metadata (notably WebKitGTK builds) prove a same-origin traversal
+ * with this exact Referer instead of `Sec-Fetch-Site`. Never include the
+ * capability token or a remote path in a cross-document Referer.
+ */
+const PORTAL_REFERRER_POLICY = 'strict-origin'
+
 /** Cap on concurrent multiplexed streams per portal (PROTOCOL.md §6.2). */
 const DEFAULT_MAX_CONCURRENT_STREAMS = 32
 
@@ -752,10 +760,24 @@ export class PortalController {
     // `SameSite=None` means a cross-site request would carry the cookie. A
     // browser without Fetch Metadata (or a non-browser client) sends no
     // `Sec-Fetch-Site`, so a cookie-authenticated request must not rely on the
-    // header being absent: require an explicit same-origin/top-level value.
+    // header being absent. Legacy WebKitGTK sends no Fetch Metadata at all;
+    // accept it only when the browser also proves a same-origin traversal via
+    // an exact Origin or an origin-only Referer (which page JS cannot forge).
     const hasCookie = parseCookieHeader(request.headers.cookie, this.cookieName) !== undefined
     if (hasCookie && !tokenEntry && site !== 'same-origin' && site !== 'none') {
-      return { kind: 'reject', status: 403, message: 'portal cookie requests require same-origin Fetch Metadata' }
+      const origin = request.headers.origin
+      const referer = request.headers.referer
+      let sameOriginProof = origin === this.portalOrigin()
+      if (!sameOriginProof && origin === undefined && referer !== undefined) {
+        try {
+          sameOriginProof = new URL(referer).origin === this.portalOrigin()
+        } catch {
+          sameOriginProof = false
+        }
+      }
+      if (site !== undefined || !sameOriginProof) {
+        return { kind: 'reject', status: 403, message: 'portal cookie requests require same-origin Fetch Metadata' }
+      }
     }
     if (origin !== undefined && origin !== this.portalOrigin()) {
       return { kind: 'reject', status: 403, message: 'portal request Origin is not valid' }
@@ -822,7 +844,7 @@ export class PortalController {
     response.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer',
+      'referrer-policy': PORTAL_REFERRER_POLICY,
       'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'",
       'set-cookie': this.cookieSetHeader(),
     })
@@ -899,7 +921,15 @@ export class PortalController {
       if (auth.kind === 'redirect') {
         const site = request.headers['sec-fetch-site']
         const crossSite = site !== undefined && site !== 'same-origin' && site !== 'none'
-        if (crossSite) {
+        // WebKitGTK does not send Fetch Metadata. A 303 would reach the next
+        // request without a Referer, leaving no browser proof that the cookie
+        // navigation is same-origin. Serve the same-origin bootstrap (which
+        // performs a scripted navigation and therefore carries our origin-only
+        // Referer) for real browser requests missing the header. Non-browser
+        // clients keep the ordinary 303 so scripts and tests stay unchanged.
+        const legacyBrowser = site === undefined
+          && /Mozilla\/5\.0/u.test(request.headers['user-agent'] ?? '')
+        if (crossSite || legacyBrowser) {
           this.writeBootstrapRedirect(response, auth.location)
           return
         }
@@ -907,7 +937,7 @@ export class PortalController {
           location: auth.location,
           'set-cookie': this.cookieSetHeader(),
           'cache-control': 'no-store',
-          'referrer-policy': 'no-referrer',
+          'referrer-policy': PORTAL_REFERRER_POLICY,
         })
         response.end()
         return
@@ -925,6 +955,7 @@ export class PortalController {
             'x-dm-cache': 'hit',
             'x-content-type-options': 'nosniff',
             'cache-control': 'private, max-age=31536000, immutable',
+            'referrer-policy': PORTAL_REFERRER_POLICY,
           })
           response.end(cached.body)
           return
@@ -958,6 +989,9 @@ export class PortalController {
         ? await this.proxyAsset(params, body)
         : await this.session.http(params, body)
       const responseHeaders = sanitizeControllerResponseHeaders(exchange.headers)
+      if (/text\/html/iu.test(responseHeaders['content-type'] ?? '')) {
+        responseHeaders['referrer-policy'] = PORTAL_REFERRER_POLICY
+      }
       const status = sanitizeResponseStatus(exchange.status)
       if (exchange.bytes !== undefined) {
         const html = /text\/html/iu.test(responseHeaders['content-type'] ?? '')
