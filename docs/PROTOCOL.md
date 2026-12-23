@@ -362,18 +362,23 @@ browser ──HTTP/WS──▶ controller host plugin (127.0.0.1:<portal-port>)
 ### 7.1 Controller-side portal server
 - Binds `127.0.0.1` only, on an OS-assigned port. The local API returns
   `http://127.0.0.1:<port>/?token=<32-byte base64url token>`.
-- The first valid `?token=` navigation gets a `303` with
-  `Set-Cookie: <portal-cookie>=<token>; Path=/; HttpOnly; SameSite=None; Secure`
-  (loopback is a secure context). The token remains usable until the portal
-  closes.
+- The first valid `?token=` navigation from a non-browser client gets a `303`
+  with `SameSite=None; Secure` and `SameSite=Lax` `HttpOnly` portal cookies
+  (the token remains usable until the portal closes). A real browser missing
+  `Sec-Fetch-Site` (legacy WebKitGTK), or a cross-site capability-token entry,
+  gets a `200` same-origin bootstrap that sets the cookies and performs a
+  scripted same-origin navigation. Redirects and bootstrap pages send
+  `Referrer-Policy: strict-origin`.
 - Browser cookies are scoped to the **host**, not the port, so loopback portals
   share a cookie jar. Isolation is enforced by request checks, not by the cookie
   name: every request must carry the exact `Host` authority
   (`127.0.0.1:<portal-port>`); HTTP requests must be same-origin
   (`Sec-Fetch-Site: same-origin` or `none`, plus a matching `Origin` when
-  present); a cookie-authenticated request with no `Sec-Fetch-Site` is rejected,
-  so browser Fetch Metadata is required (non-browser cookie clients are not
-  supported); and WebSocket upgrades must carry exactly the portal's `Origin`. This prevents another loopback page from borrowing an open portal's
+  present); a cookie-authenticated request with no `Sec-Fetch-Site` is accepted
+  only when it carries an exact same-origin `Origin` or an origin-only `Referer`
+  from the portal's own bootstrap (legacy WebKitGTK). Explicit `same-site` or
+  `cross-site` metadata, or a missing proof, is rejected; WebSocket upgrades
+  must carry exactly the portal's `Origin`. This prevents another loopback page from borrowing an open portal's
   cookie. A cookie is host-scoped, not port-scoped, so a different local HTTP
   server that the user visits can still read it server-side; treat local
   processes as partially trusted and close unused portals.
@@ -583,11 +588,13 @@ protocol and may change with the deployed relay version.
 5. **Least privilege.** Default `control` scope; expiry and revocation are checked
    on every RPC, and revoking closes live sessions.
 6. **Portal isolation.** Loopback bind, random port, 32-byte capability token,
-   `HttpOnly; SameSite=None; Secure` cookie, method allowlist and body/stream
-   caps. The portal requires the exact `Host` authority; browser HTTP requests are
-   limited to same-origin (or a top-level navigation), cookie-authenticated
-   requests require `Sec-Fetch-Site` (`same-origin` or `none`), and WebSocket
-   upgrades must carry the portal's `Origin`. The `?token=` capability is stripped from every forwarded path, and
+   `HttpOnly` portal cookies (`SameSite=None; Secure` plus a `SameSite=Lax`
+   loopback fallback), method allowlist and body/stream caps. The portal requires
+   the exact `Host` authority; browser HTTP requests are limited to same-origin
+   (or a top-level navigation), cookie-authenticated requests require
+   `Sec-Fetch-Site` (`same-origin` or `none`) or—only for legacy WebKitGTK without
+   that header—an exact same-origin `Origin`/origin-only `Referer` proof, and
+   WebSocket upgrades must carry the portal's `Origin`. The `?token=` capability is stripped from every forwarded path, and
    `Host`/`Origin`/`Referer` are rewritten to the daemon's local DSH origin
    before forwarding. The DSH cookie is never exposed to the controller.
 7. **Secret hygiene.** Keys, tokens, nonces, handshake hashes and the DSH cookie

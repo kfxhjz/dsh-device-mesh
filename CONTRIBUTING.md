@@ -211,6 +211,7 @@ local `/api/device-mesh` route. It needs a DSH CLI:
   `npx playwright-core install --with-deps firefox webkit`, then
   `DSH_PORTAL_BROWSER=firefox npm run test:ui` and
   `DSH_PORTAL_BROWSER=webkit npm run test:ui`. A missing selected engine fails the run.
+  CI exercises Chrome, Firefox and WebKit.
 - Run `npm run release:check` before a release; it runs `RELEASE.md`'s automated
   gate (build, typecheck, unit, E2E, pack).
 - The relay case needs a paseo-relay binary. Set `PASEO_RELAY_BIN` to its path,

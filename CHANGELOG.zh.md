@@ -11,7 +11,15 @@
 
 ### 测试（Tests）
 
-- 在 Chrome 和 Firefox 上验证配对后的 portal UI、远端文本帧和设备状态读取。发布矩阵记录可复现的 WebKit 导航失败。
+- 在 Chrome、Firefox 和 WebKit 上验证配对后的 portal UI、远端文本帧和设备状态读取。CI 会运行这三种引擎。
+
+### 修复（Fixed）
+
+- WebKitGTK 浏览器现在可以打开配对后的 portal。它不发送 Fetch Metadata，且无法
+  从明文 HTTP `127.0.0.1` 保存 `Secure` cookie，导致 token 兑换后的文档请求返回
+  HTTP 403。现在对缺少 `Sec-Fetch-Site` 的浏览器使用同源脚本化 bootstrap，并使
+  用仅含 origin 的 `Referer` 证明；同时额外签发 `SameSite=Lax` 的 `HttpOnly`
+  回环 cookie。带显式 `same-site`/`cross-site` 元数据或缺少同源证明的请求仍被拒绝。
 
 ## 0.1.18 - 2026-12-24
 

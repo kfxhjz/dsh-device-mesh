@@ -272,12 +272,13 @@ Desktop profile 组装。其他一切——工作区注册表、会话、标题�
    刷新。它永不写入磁盘、进入日志或经 Mesh 发送。
 
 portal 把 cookie 处理拆成两段。浏览器用 portal 作用域的
-`HttpOnly; SameSite=None; Secure` cookie 与 `127.0.0.1:<portal-port>` 通信，而 daemon
+`HttpOnly` cookie（`SameSite=None; Secure`，以及给 WebKitGTK 的 `SameSite=Lax` 回环回退）与 `127.0.0.1:<portal-port>` 通信，而 daemon
 在上游注入自己的 DSH cookie。回环 cookie 按 host 共享、不按端口隔离：请求围栏
-（精确 `Host`、同源 `Sec-Fetch-Site`、WebSocket `Origin`）阻止其他回环页面**使用**
+（精确 `Host`、同源 `Sec-Fetch-Site` 或该头缺失时仅含 origin 的 `Referer`/同源 `Origin`、WebSocket `Origin`）阻止其他回环页面**使用**
 cookie，但无法阻止其他本机 HTTP 服务在服务端**读取**它。带 cookie 的 HTTP 请求
-必须提供 `Sec-Fetch-Site`（`same-origin` 或 `none`），缺失即拒绝，因此不支持非浏览器
-cookie 客户端。Hop-by-hop 头、`Host`、
+必须提供 `Sec-Fetch-Site`（`same-origin` 或 `none`）；旧版 WebKitGTK 缺少该头时
+必须提供精确同源 `Origin` 或来自 bootstrap 的仅含 origin 的 `Referer`，显式
+`same-site`/`cross-site` 一律拒绝。Hop-by-hop 头、`Host`、
 `Cookie`、`Origin`、`Referer`、`sec-fetch-*` 与 DSH 自有的整个 `x-dsh-*` 命名空间在
 信任边界被剥离，并在 daemon 侧重建；`Set-Cookie`、`X-Frame-Options` 与 CSP
 `frame-ancestors` 被移除（并补充 `X-Content-Type-Options: nosniff`），使本地页面可以
@@ -334,8 +335,8 @@ DSH 原生的 `sidebar.workspaces` 是由 `ui-workspace` 独占的 single slot�
 
 移动端与扫码限制：controller 是 Web 客户端，可以在手机浏览器或 WebView 中工作，但
 仍受 DSH 移动布局约束（抽屉式侧栏、悬停只在 `@media (hover: hover)` 下启用、粗指针
-目标区域）。portal 的 cookie 认证要求浏览器提供 Fetch Metadata（`Sec-Fetch-Site`）。
-已验证的桌面浏览器见[发布检查清单](../../RELEASE.zh.md)。扫码使用
+目标区域）。portal 的 cookie 认证使用 Fetch Metadata（`Sec-Fetch-Site`）；旧版
+WebKitGTK 缺少该头时走 bootstrap 与仅含 origin 的 Referer 路径。已验证的桌面浏览器见[发布检查清单](../../RELEASE.zh.md)。扫码使用
 `BarcodeDetector`，可在安全上下文中的 Chromium 系浏览器（包括
 Android Chrome）上使用；iOS 的 Safari 不提供它，鸿蒙浏览器的支持情况未经验证，因此
 保留粘贴链接的兜底方案。没有移动应用或原生相机集成；后台保活、权限以及面向
@@ -356,7 +357,7 @@ Android / iOS / 鸿蒙的原生外壳是另外的工作。深链是尽力而为�
 | Client | `npm test` | 覆盖 client store、normalizers、i18n 字典、QR 与 deep-link helper 的直接单测，sidebar host bar/switcher 的 happy-dom 测试，以及 bundle 是否注册预期 slot、是否没有 host-only import 的静态检查。 |
 | 覆盖率 | `npm run test:coverage` | 同一套测试，统计 `src/**/*.ts`。在 Node 26 上用 `--test-coverage-include-all` 计入从未加载的文件，并强制行/分支/函数门槛 80/72/77。`src/client/index.tsx` 这个 bundle 入口刻意不在统计范围内（include glob 只匹配 `.ts`）；它的接线契约由 bundle 测试覆盖。 |
 | 端到端 | `npm run test:e2e` | 两个隔离的 `dsh web` 实例：插件加载与本地 API；直连配对、SAS 批准、工作区列表与 portal；仅 relay 的配对与 portal；portal WebSocket 文本帧。 |
-| 浏览器 UI | `npm run test:ui`（包含在 `test:e2e` 中） | Chrome 打开 portal、接收文本帧并读取配对设备的状态。CI 也运行 Playwright Firefox，发布矩阵记录 WebKit 的手动测试结果；默认的 Chrome 用例在未安装系统浏览器时跳过。 |
+| 浏览器 UI | `npm run test:ui`（包含在 `test:e2e` 中） | Chrome 打开 portal、接收文本帧并读取配对设备的状态。CI 也运行 Playwright Firefox 与 WebKit；默认的 Chrome 用例在未安装系统浏览器时跳过。 |
 
 真实 paseo-relay 用例是可选的。设置 `PASEO_RELAY_BIN`，或在 `.build/` 下构建 relay；
 没有二进制时该用例会被跳过，而不是失败。mock relay 测试仍会运行，因此普通 checkout

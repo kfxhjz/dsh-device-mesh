@@ -151,13 +151,15 @@ controller 侧：
 
 - 只绑 `127.0.0.1`，端口由 OS 分配；URL 中带 32 字节能力令牌。首次导航用令牌换
   `HttpOnly; SameSite=None; Secure`、按 portal 实例命名的 cookie（回环是安全上下文，
-  桌面版 iframe 是跨站）。
+  桌面版 iframe 是跨站）。另发一个 `SameSite=Lax`、不带 `Secure` 的 `HttpOnly`
+  cookie，供无法从明文 HTTP 回环保存 `Secure` cookie 的旧版 WebKitGTK 使用。
 - 只转发普通 HTTP 方法与 WebSocket 升级；限制 body/流/空闲时间；剥离浏览器请求中的
   凭据、hop-by-hop 与转发头。
 - 剥离远端响应的 `Set-Cookie`、`X-Frame-Options` 与 CSP `frame-ancestors`，让本机
   页面可以 iframe 嵌入；同源绝对重定向改写为路径相对地址。带 cookie 的 HTTP 请求
-  必须提供 `Sec-Fetch-Site: same-origin` 或 `none`，缺失即拒绝（要求 Fetch
-  Metadata）。
+  必须提供 `Sec-Fetch-Site: same-origin` 或 `none`；缺少该头的旧版 WebKitGTK
+  只有在提供精确同源 `Origin` 或由同源 bootstrap 产生的仅含 origin 的 `Referer`
+  时才接受。显式 `same-site`/`cross-site` 或缺少证明一律拒绝。
 
 daemon 侧：
 
@@ -226,7 +228,7 @@ portal 属于 `control` scope；`view` 预留且审批时拒绝。iframe 携带
 | 重放/乱序/篡改 | Noise CipherState 单调 nonce；AEAD 失败立即关闭；client nonce 10 分钟重放缓存。 |
 | 伪装的 controller | 只接受已钉扎 controller 签名；首次配对必须本机显式批准。 |
 | 设备丢失/撤销 | `revokedAt` 拒绝新握手，每次 RPC 复检，撤销/忘记会立即关闭在线会话；授权在工作区会话存续期间过期的，由 30 秒清扫关闭；可轮换密钥与 `serverId`。 |
-| 本机其它进程访问 portal | 仅回环绑定、随机端口、32 字节能力令牌、`HttpOnly; SameSite=None; Secure` cookie、精确 `Host`/`Origin`/`Sec-Fetch-Site` 围栏（缺少 Fetch Metadata 的 cookie 请求被拒绝）；不记录 token/cookie。用户访问的其他本机 HTTP 服务仍可在服务端读到按 host 共享的 cookie。 |
+| 本机其它进程访问 portal | 仅回环绑定、随机端口、32 字节能力令牌、`HttpOnly` portal cookie（`SameSite=None; Secure` 加 `SameSite=Lax` 回环回退）、精确 `Host`/`Origin` 围栏和同源 Fetch Metadata 或仅含 origin 的 Referer 证明；显式 `same-site`/`cross-site` 元数据被拒绝。不记录 token/cookie。用户访问的其他本机 HTTP 服务仍可在服务端读到按 host 共享的 cookie。 |
 | 凭据外泄 | DSH cookie 只在内存；私钥、令牌、nonce、握手哈希不写日志/审计；状态文件 `0600`。 |
 | 资源滥用 | 连接/流/body/头上限、64 条入站会话（每 controller 8 条）、待批准队列上限、心跳与空闲超时、审计轮转。 |
 | relay 运营方或 `serverId` 窃取者 | 加密阻止读取与伪造；残余风险是拒绝服务与会话替换，协议层无法在 relay 侧消除。 |
@@ -315,8 +317,10 @@ inert，所以本地草稿与订阅不会丢失。远端 pane 可见时，控制
 | 扫码（controller） | Chromium 的 `BarcodeDetector` | 同左 | 同左 | 计划中 / 未实现；`BarcodeDetector`/WebView 行为未验证。 |
 | 生产建议 | 仅内网/Tailscale，或开 relay 后关直连 | 常用 relay | 同 A | 不适用（没有移动端构建）。 |
 
-portal 的 cookie 认证要求浏览器提供 Fetch Metadata（`Sec-Fetch-Site`）。
-[发布检查清单](../../RELEASE.zh.md)记录了实际测试的浏览器版本。不发送所需元数据的主控端无法打开远程 UI。
+portal 的 cookie 认证在浏览器发送 Fetch Metadata（`Sec-Fetch-Site`）时使用它；
+缺少该头的旧版 WebKitGTK 则通过同源 bootstrap 与仅含 origin 的 Referer 证明兼容。
+[发布检查清单](../../RELEASE.zh.md)记录了实际测试的 Chrome、Firefox 与 WebKit
+版本；Safari 与最低版本仍未验证。
 
 配对按**设备身份**而不是设备类别：任意两台设备都可以双向配对，包括同类设备之间
 （B ↔ B′、C ↔ C′）。桌面版 A/C 仍需手动目视验证 Electron 窗口内的

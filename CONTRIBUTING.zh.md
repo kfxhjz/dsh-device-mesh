@@ -156,7 +156,7 @@ window.__ModuleLoader__.load({
 
 `npm run test:e2e` 会启动两个隔离的 DSH home，并通过本地 `/api/device-mesh` 路由驱动它们。它需要 DSH CLI；浏览器 UI 用例还会启动本机 Chrome（Playwright 驱动已安装的 Chrome，不下载浏览器），可用 `CHROME_PATH` 指定路径，否则该用例 skip；发布前运行 `npm run release:check` 执行 RELEASE.md 的自动化门槛。
 
-- 要复现[发布矩阵](RELEASE.zh.md)中的其他浏览器结果，安装浏览器后（`npx playwright-core install --with-deps firefox webkit`），分别运行 `DSH_PORTAL_BROWSER=firefox npm run test:ui` 和 `DSH_PORTAL_BROWSER=webkit npm run test:ui`。显式选择的浏览器缺失时用例会失败。
+- 要复现[发布矩阵](RELEASE.zh.md)中的其他浏览器结果，安装浏览器后（`npx playwright-core install --with-deps firefox webkit`），分别运行 `DSH_PORTAL_BROWSER=firefox npm run test:ui` 和 `DSH_PORTAL_BROWSER=webkit npm run test:ui`。显式选择的浏览器缺失时用例会失败。CI 会运行 Chrome、Firefox 与 WebKit。
 - 把 `DSH_CLI` 设置为 `dsh` 可执行文件，例如安装 `@deepseek-ai/dsh` 后使用 `DSH_CLI="$(command -v dsh)"`。
 - 如果未设置 `DSH_CLI`，测试框架会先尝试 macOS 打包的 CLI，再尝试 `PATH` 上的 `dsh`。
 - relay 用例需要 paseo-relay 二进制。把 `PASEO_RELAY_BIN` 设置为它的路径，或把构建产物放到 `.build/` 下。缺失时 relay 用例会被跳过，而不是失败。
