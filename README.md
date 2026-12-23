@@ -13,7 +13,7 @@ one-time pairing, any paired device can open another device's full DSH Web UI �
 conversations, approvals, terminal, files and settings — as if you were sitting
 in front of it.
 
-> Status: developer preview (`v0.1.17`), targeting DSH `0.3.0-rc.2`.
+> Status: developer preview (`v0.1.18`), targeting DSH `0.3.0-rc.2`.
 > Design and security model: [docs/DESIGN.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/DESIGN.md).
 > Wire protocol: [docs/PROTOCOL.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/PROTOCOL.md).
 
@@ -350,15 +350,44 @@ the pending request automatically.
 
 ### Direct or relay
 
-- **Direct** is used first when the pairing ticket contains a reachable LAN or
-  Tailscale address. The plugin listener defaults to TCP `45871`; allow it
-  through the host firewall when direct connections are wanted.
-- **Relay** is used when direct is disabled or unreachable. Both devices
-  configure the same relay, the daemon connects outbound, and no inbound port is
-  needed on the daemon.
-- The pairing ticket records both routes when available; the controller picks
-  one automatically. Disable **Direct listener** under **Devices → This device**
-  on a public host to force relay-only operation.
+- The first connection tries routes in pairing-ticket order: **direct** (LAN or
+  Tailscale) first, falling back to **relay** only when every direct address is
+  unreachable. The plugin listener defaults to TCP `45871`; allow it through the
+  host firewall when direct connections are wanted. The daemon connects to the
+  relay outbound, so no inbound port is needed for relay.
+- The pairing ticket records every available route. Once connected, the
+  controller **periodically probes the RTT of each route** (every 30 seconds by
+  default) over a short-lived authenticated session, using an application
+  heartbeat so the sample covers the real data path rather than only the
+  handshake. Samples are smoothed with an EWMA.
+- Even when the daemon enables its direct listener **after pairing**, the
+  controller asks it for currently advertised endpoints over the authenticated
+  `routes.list` RPC before every probe round and updates its cache. Newly found
+  direct/Tailscale addresses are re-probed quickly and can be selected without
+  re-pairing. This discovery requires the new daemon plugin that implements
+  `routes.list`; older daemons ignore it, so update the remote plugin or pair
+  again with a fresh link while direct is enabled.
+- When an alternative is at least **20% and 10 ms faster** than the active route
+  for two consecutive probe rounds, the controller switches and closes the old
+  session. After **two consecutive** failed probes of the active route it falls
+  back to the best reachable alternative; a single timeout only triggers a
+  quick retry instead of moving to a slower route. A failed candidate only backs
+  off; it never tears down the live session.
+- To avoid interrupting remote control, a latency-driven switch waits while
+  the portal has active HTTP streams or WebSockets; once idle, the candidate
+  must win two fresh rounds again. A forced failover after consecutive active
+  route failures still prefers restoring connectivity and may interrupt an
+  open portal stream (refresh or reopen remote control). Switching keeps the
+  current remote-control URL. Relay v1 is never probed as an alternative
+  because it cannot serve multiple clients.
+- Each device card shows the **active link** (Direct / Relay) and its recent
+  smoothed RTT. The sidebar **host switcher list** also shows a platform icon,
+  local/remote latency, and the network type: `Local`, `Tailscale <address>`,
+  `LAN <address>`, `Direct <address>`, or `Relay <relay host>`. A first RTT
+  sample is taken shortly after connecting instead of waiting a full 30 s
+  interval. You can still disable **Direct listener** under
+  **Devices → This device** on a public host; to make a new pairing carry only
+  the relay route, disable direct and pair again.
 
 ## Public relay setup
 

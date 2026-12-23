@@ -90,7 +90,7 @@ export class MeshChannelError extends Error {
 
 /** Controller credentials for the application-authentication exchange. */
 export type ControllerAuth =
-  | { readonly kind: 'paired' }
+  | { readonly kind: 'paired'; readonly probe?: boolean }
   | {
     /** First-contact pairing: one-time token from the QR code / pairing link. */
     readonly kind: 'pair-token'
@@ -505,7 +505,11 @@ async function runInitiator(
     const nonce = randomBytes(32)
     const controllerAuth: ClientAuthMessage['auth'] =
       auth.kind === 'paired'
-        ? { kind: 'paired', sig: signClientAuth(identity.signSk, handshakeHash) }
+        ? {
+          kind: 'paired',
+          sig: signClientAuth(identity.signSk, handshakeHash),
+          ...(auth.probe === true ? { probe: true as const } : {}),
+        }
         : { kind: 'pair-token', daemonId: pinned.deviceId, token: auth.token }
     const clientAuth: ClientAuthMessage = {
       t: 'client_auth',
@@ -940,6 +944,9 @@ function parseClientAuth(body: Uint8Array): ClientAuthMessage {
   if (auth.kind === 'paired') {
     if (typeof auth.sig !== 'string' || decodeFixed(auth.sig, 64) === undefined) {
       throw new MeshChannelError('mesh/bad-request', 'invalid client_auth signature', MeshCloseCode.ProtocolError)
+    }
+    if (auth.probe !== undefined && auth.probe !== true) {
+      throw new MeshChannelError('mesh/bad-request', 'invalid client_auth probe flag', MeshCloseCode.ProtocolError)
     }
     return parsed as unknown as ClientAuthMessage
   }

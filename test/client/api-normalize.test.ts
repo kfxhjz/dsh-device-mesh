@@ -127,6 +127,26 @@ describe('api: device and state normalization', () => {
     assert.equal(device.controlsMe, true)
   })
 
+  it('keeps a validated active route and drops malformed route payloads', () => {
+    const relay = normalizeDevice({
+      deviceId: 'd-route',
+      status: 'online',
+      route: { kind: 'relay', endpoint: 'wss://relay.example.com/ws', rttMs: 18.4 },
+    })
+    assert.deepEqual(relay.route, {
+      kind: 'relay',
+      endpoint: 'wss://relay.example.com/ws',
+      rttMs: 18.4,
+    })
+    const direct = normalizeDevice({
+      deviceId: 'd-route-2',
+      route: { kind: 'direct', endpoint: 'ws://192.0.2.1:45871/mesh' },
+    })
+    assert.deepEqual(direct.route, { kind: 'direct', endpoint: 'ws://192.0.2.1:45871/mesh' })
+    assert.equal('route' in normalizeDevice({ route: { kind: 'smoke', endpoint: 'x' } }), false)
+    assert.equal('route' in normalizeDevice({ route: { kind: 'direct' } }), false)
+  })
+
   it('normalizes a partial host state snapshot', () => {
     const state = normalizeState({
       self: { deviceId: 'self', platform: 'darwin' },

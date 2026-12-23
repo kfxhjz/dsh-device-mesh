@@ -24,6 +24,7 @@ import {
   connectMeshChannel,
 } from '../../src/host/channel.ts'
 import type { DaemonMeshSession } from '../../src/host/session.ts'
+import type { DaemonAuthContext } from '../../src/host/channel.ts'
 import {
   deviceDescriptorOf,
   generateDeviceIdentity,
@@ -101,7 +102,10 @@ function captureSink() {
 
 interface ConnectOptions {
   readonly daemonAuth?: DaemonOutcomeFactory
-  readonly controllerAuth?: { readonly kind: 'paired' } | { readonly kind: 'pair-token'; readonly daemonId: string; readonly token: string }
+  readonly controllerAuth?:
+    | { readonly kind: 'paired'; readonly probe?: boolean }
+    | { readonly kind: 'pair-token'; readonly daemonId: string; readonly token: string }
+  readonly onDaemonAuth?: (context: DaemonAuthContext) => void
   readonly daemon?: DeviceDescriptor
   readonly authTimeoutMs?: number
   readonly nonceCache?: NonceReplayCache
@@ -126,6 +130,7 @@ async function establishPair(options: ConnectOptions = {}): Promise<{
   const authenticate = options.daemonAuth ?? (() => ({ kind: 'paired', peer: peerRecordOf(controllerIdentity) }))
   const wrappedAuth: DaemonOutcomeFactory = async (context) => {
     sasSeen = context.sas
+    options.onDaemonAuth?.(context as DaemonAuthContext)
     return authenticate(context)
   }
   const [controller, daemon] = await Promise.all([
@@ -350,6 +355,22 @@ test('paired controller and daemon complete the Noise + application authenticati
     await closedWithin(pair.daemon)
     assert.equal(pair.controller.open, false)
     assert.equal(pair.daemon.open, false)
+  } finally {
+    pair.controller.close()
+    pair.daemon.close()
+  }
+})
+
+test('paired auth carries the optional probe marker to the daemon', async () => {
+  let seenProbe: boolean | undefined
+  const pair = await establishPair({
+    controllerAuth: { kind: 'paired', probe: true },
+    onDaemonAuth: (context) => {
+      if (context.client.auth.kind === 'paired') seenProbe = context.client.auth.probe
+    },
+  })
+  try {
+    assert.equal(seenProbe, true)
   } finally {
     pair.controller.close()
     pair.daemon.close()

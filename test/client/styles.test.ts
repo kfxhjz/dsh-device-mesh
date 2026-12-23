@@ -14,3 +14,11 @@ test('stylesheet has a stable injection id and uses theme tokens', () => {
   const hexColours = (styles.match(/#[0-9a-fA-F]{3,8}/gu) ?? []).map(value => value.toLowerCase())
   assert.deepEqual(hexColours, ['#ffffff'])
 })
+
+test('host switcher hover and active states use theme surfaces that exist in DSH', () => {
+  // `--dsw-alias-bg-l3` was never a DSH token; hover/active backgrounds using
+  // it silently resolved to transparent in the running application.
+  assert.equal(styles.includes('--dsw-alias-bg-l3'), false)
+  assert.ok(styles.includes('.dm-host-item:hover { background: var(--dsw-alias-bg-layer-1); }'))
+  assert.ok(styles.includes('.dm-host-item-active, .dm-host-item-active:hover { background: var(--dsw-alias-bg-layer-2); }'))
+})

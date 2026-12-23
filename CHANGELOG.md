@@ -7,7 +7,60 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.1.18 - 2026-12-24
+
+### Added
+
+- The controller now periodically probes the application-level RTT of every
+  cached route (including single-route hosts), smooths it with an EWMA, and
+  automatically switches between direct and relay when an alternative is at
+  least 20% and 10 ms faster for two consecutive rounds. A single active-route
+  timeout triggers a quick retry; two consecutive failures force failover to
+  the best reachable alternative, while failed candidates only back off.
+  Latency-driven switching is deferred while portal HTTP streams or WebSockets
+  are active; forced failover still favours restoring connectivity and may
+  interrupt them. Relay v1 is never probed as an alternative, and probe
+  sessions suppress daemon session audit/last-seen churn; a winning probe
+  session is closed and replaced by a normal audited session. Device cards show
+  the active link and smoothed RTT, diagnostics expose per-route RTT and
+  failure counters, and public route URLs omit query tokens.
+- Added a daemon `routes.list` RPC. Before each probe round the controller asks
+  the daemon for its currently advertised direct/relay endpoints and refreshes
+  its cache, so a direct/Tailscale listener enabled **after pairing** is
+  discovered and selected within roughly 1–2 s without re-pairing. Older
+  daemons do not implement it and keep using cached ticket endpoints; update
+  the remote plugin or pair again to pick up new direct addresses.
+- The sidebar host switcher now shows a platform device icon, local/remote
+  latency, and a second line with the network type and address (Local,
+  Tailscale, LAN, Direct, or Relay). The controller takes an initial RTT sample
+  about 0.5 s after connecting while keeping the 30 s periodic probe and
+  automatic route selection.
+
+### Fixed
+
+- The device-mesh Host plugin no longer fails to activate after a quick DSH
+  restart, which left the panel on “Host API returned a non-JSON response
+  (404)” and made Retry ineffective. A killed DSH process could leave
+  `.state.lock` with a dead PID; the old lock code only inspected the owner
+  after `staleLockMs` (15 s), while plugin activation times out after 5 s. The
+  lock is now safely broken immediately when its PID is no longer a live local
+  process, after re-checking inode and mtime. A short-lived breaker mutex
+  serializes concurrent stale-lock cleanup, and release only removes the path
+  while it still names the inode that process created.
+- Fixed intermittent “Host API returned a non-JSON response (404)” banners
+  while the Host plugin was still mounting or being reloaded by HMR. The client
+  now retries a transient non-JSON 404 with bounded backoff; live JSON error
+  envelopes are never retried.
+- Fixed hosts with a single cached route (for example relay-only) never showing
+  latency: the active route is now probed too, so an RTT appears about 0.5 s
+  after connecting.
+- Fixed the host-switcher popup's left edge so it aligns with the host row's
+  icon/name instead of the toggle button's transparent padding.
+- Fixed missing hover/selected feedback on host rows and other sidebar items:
+  the old rules referenced `--dsw-alias-bg-l3`, which is not a token in the
+  current DSH theme, so backgrounds resolved to transparent. Hover now uses
+  `--dsw-alias-bg-layer-1`, active/current rows use
+  `--dsw-alias-bg-layer-2`, and keyboard focus gets a visible outline.
 
 ## 0.1.17 - 2026-12-21
 

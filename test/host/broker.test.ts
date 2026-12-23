@@ -100,7 +100,10 @@ interface FakeReply {
   close(): Promise<void>
 }
 
-function fakePortalController(deviceId: string): FakeReply & PortalController {
+function fakePortalController(
+  deviceId: string,
+  activity?: () => { readonly activeStreams: number; readonly websockets: number },
+): FakeReply & PortalController {
   let open = true
   let resolveClosed!: () => void
   const closed = new Promise<void>((resolve) => {
@@ -122,10 +125,21 @@ function fakePortalController(deviceId: string): FakeReply & PortalController {
     get lastError() {
       return undefined
     },
+    adoptSession: () => undefined,
     get closedPromise() {
       return closed
     },
-    status: () => ({ deviceId, port: 44444, activeStreams: 0, websockets: 0, idleMs: 0, lastError: null }),
+    status: () => {
+      const current = activity?.() ?? { activeStreams: 0, websockets: 0 }
+      return {
+        deviceId,
+        port: 44444,
+        activeStreams: current.activeStreams,
+        websockets: current.websockets,
+        idleMs: 0,
+        lastError: null,
+      }
+    },
     async close() {
       open = false
       resolveClosed()
@@ -161,8 +175,14 @@ async function makeBroker(options: {
   readonly sessionPingIntervalMs?: number
   /** Heartbeat misses before the broker force-closes a wedged session. */
   readonly heartbeatDeadAfter?: number
+  /** Periodic route RTT probe interval (0 disables). */
+  readonly routeProbeIntervalMs?: number
+  /** Per-candidate dial + auth + ping budget. */
+  readonly routeProbeTimeoutMs?: number
   /** Session heartbeat responder, shared by every fake session. */
   readonly ping?: () => Promise<number>
+  /** Simulated active portal traffic for a controlled device (defers switching). */
+  readonly portalActivity?: (deviceId: string) => { readonly activeStreams: number; readonly websockets: number }
   /** Replace the fake connector (used to wire a real transport into a session). */
   readonly connector?: ControllerSessionConnector
 } = {}): Promise<BrokerFixture> {
@@ -242,7 +262,11 @@ async function makeBroker(options: {
   const connector = options.connector ?? defaultConnector
   const portal: PortalOpener = {
     async open(portalOptions) {
-      const controller = fakePortalController(portalOptions.deviceId)
+      const activity = options.portalActivity
+      const controller = fakePortalController(
+        portalOptions.deviceId,
+        activity === undefined ? undefined : () => activity(portalOptions.deviceId),
+      )
       return controller
     },
   }
@@ -262,6 +286,12 @@ async function makeBroker(options: {
       : {}),
     ...(options.heartbeatDeadAfter !== undefined
       ? { heartbeatDeadAfter: options.heartbeatDeadAfter }
+      : {}),
+    ...(options.routeProbeIntervalMs !== undefined
+      ? { routeProbeIntervalMs: options.routeProbeIntervalMs }
+      : {}),
+    ...(options.routeProbeTimeoutMs !== undefined
+      ? { routeProbeTimeoutMs: options.routeProbeTimeoutMs }
       : {}),
     ...(options.pairingApprovalTimeoutMs !== undefined
       ? { pairingApprovalTimeoutMs: options.pairingApprovalTimeoutMs }
@@ -398,6 +428,10 @@ describe('broker: daemon role and state', () => {
       await fixture.store.upsertPeer('controllers', paired)
       const info = await handlers.rpc('info', {}, new AbortController().signal) as { protocol: number }
       assert.equal(info.protocol, 1)
+      const routes = await handlers.rpc('routes.list', {}, new AbortController().signal) as {
+        endpoints: Array<{ k: string; url: string }>
+      }
+      assert.ok(routes.endpoints.some(endpoint => endpoint.k === 'direct'))
       const workspaces = await handlers.rpc('workspaces.list', { refresh: true }, new AbortController().signal) as WorkspacesResult
       assert.equal(workspaces.workspaces.length, 0)
       const prepare = await handlers.rpc('portal.prepare', {}, new AbortController().signal) as { ok: boolean }
@@ -709,6 +743,7 @@ describe('broker: authorization model', () => {
       // Everything that can drive the device must be refused.
       for (const call of [
         () => viewHandlers.rpc('portal.prepare', {}, signal),
+        () => viewHandlers.rpc('routes.list', {}, signal),
         () => viewHandlers.rpc('session.archive', { sessionId: 's1' }, signal),
         () => viewHandlers.rpc('session.unarchive', { sessionId: 's1' }, signal),
         () => viewHandlers.http({ method: 'GET', path: '/', headers: {} }, streamOf(), signal),
@@ -1949,6 +1984,552 @@ describe('broker: connection supervision and liveness watchdogs', () => {
       void fixture.broker.connectDevice(daemonSide.deviceId).catch(() => undefined)
       assert.equal(runtime.pairingTerminal, false, 'connectDevice must clear pairingTerminal eagerly')
       assert.equal(runtime.manualDisconnect, false, 'connectDevice must clear manualDisconnect eagerly')
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+})
+
+describe('broker: periodic route RTT probing', () => {
+  interface CreatedProbeSession {
+    readonly kind: 'direct' | 'relay'
+    readonly session: FakeMeshSession
+    readonly probe: boolean
+  }
+
+  function probeConnector(
+    delay: (kind: 'direct' | 'relay') => number,
+    hooks: {
+      readonly failRelay?: boolean
+      readonly failPing?: (kind: 'direct' | 'relay', deviceId: string) => boolean
+      readonly hangRelay?: boolean
+      readonly onPing?: (kind: 'direct' | 'relay', deviceId: string) => void
+      readonly onRelayAbort?: () => void
+      readonly beforeConnect?: (kind: 'direct' | 'relay', deviceId: string) => Promise<void> | void
+      readonly rpc?: (method: string, params: unknown) => unknown
+    } = {},
+  ): {
+    readonly connector: ControllerSessionConnector
+    readonly created: CreatedProbeSession[]
+    readonly attempts: Array<'direct' | 'relay'>
+  } {
+    const created: CreatedProbeSession[] = []
+    const attempts: Array<'direct' | 'relay'> = []
+    const connector: ControllerSessionConnector = {
+      async connect(connectOptions: ControllerConnectOptions): Promise<{ session: MeshSession }> {
+        const kind = connectOptions.transport.kind
+        const deviceId = connectOptions.remote.deviceId
+        attempts.push(kind)
+        await hooks.beforeConnect?.(kind, deviceId)
+        if (kind === 'relay' && hooks.failRelay === true) throw new Error('relay unreachable')
+        if (kind === 'relay' && hooks.hangRelay === true) {
+          await new Promise<never>((_resolve, reject) => {
+            if (connectOptions.signal.aborted) {
+              reject(new Error('relay dial aborted'))
+              return
+            }
+            connectOptions.signal.addEventListener('abort', () => {
+              hooks.onRelayAbort?.()
+              reject(new Error('relay dial aborted'))
+            }, { once: true })
+          })
+        }
+        const session = new FakeMeshSession({
+          ping: async () => {
+            const ms = delay(kind)
+            if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms))
+            if (hooks.failPing?.(kind, deviceId) === true) throw new Error('ping timed out')
+            hooks.onPing?.(kind, deviceId)
+            return 0
+          },
+        }, (method: string, params: unknown) => {
+          if (method === 'info') return { protocol: 1 }
+          return hooks.rpc?.(method, params) ?? {}
+        })
+        created.push({
+          kind,
+          session,
+          probe: connectOptions.auth.kind === 'paired' && connectOptions.auth.probe === true,
+        })
+        return { session }
+      },
+    }
+    return { connector, created, attempts }
+  }
+
+  function dualEndpointTicket(identity: ReturnType<typeof generateDeviceIdentity>): ReturnType<typeof createPairingTicket> {
+    return createPairingTicket({
+      identity,
+      endpoints: [
+        { k: 'direct', url: 'ws://192.0.2.1:45871/mesh' },
+        { k: 'relay', url: 'wss://relay.example.com/ws', sid: 'route-probe-server', v: 2 },
+      ],
+      token: Buffer.alloc(32, 11).toString('base64url'),
+      now: Date.now(),
+    })
+  }
+
+  const deviceRoute = (fixture: BrokerFixture, deviceId: string) =>
+    fixture.broker.state().devices.find(device => device.deviceId === deviceId)?.route
+
+  it('switches to relay after it beats a slow direct route in consecutive probes', async () => {
+    const { connector, created } = probeConnector(kind => (kind === 'relay' ? 3 : 80))
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 120,
+      routeProbeTimeoutMs: 600,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Slow direct daemon' })
+      const ticket = dualEndpointTicket(daemonSide)
+      await fixture.broker.pairWithLink(ticket.link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      const initialDirect = created.find(entry => entry.kind === 'direct')?.session
+      assert.ok(initialDirect?.open)
+
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'relay', 4_000)
+      const route = deviceRoute(fixture, daemonSide.deviceId)
+      assert.equal(route?.kind, 'relay')
+      assert.equal(route?.endpoint, 'wss://relay.example.com/ws')
+      assert.ok((route?.rttMs ?? Infinity) < 80, 'the switched route reports its smoothed RTT')
+
+      const relaySessions = created.filter(entry => entry.kind === 'relay')
+      assert.ok(relaySessions.length >= 3, 'two probe rounds plus a fresh normal session')
+      const probeSessions = relaySessions.filter(entry => entry.probe)
+      assert.ok(probeSessions.length >= 2)
+      assert.equal(probeSessions.every(entry => !entry.session.open), true, 'probe sessions never become the main session')
+      const mainSession = relaySessions[relaySessions.length - 1]
+      assert.equal(mainSession?.probe, false, 'the adopted session must be a normal audited session')
+      assert.equal(mainSession?.session.open, true)
+      assert.equal(initialDirect.open, false, 'the slower active session is closed after adoption')
+
+      await waitFor(() => fixture.store.findPeer('daemons', daemonSide.deviceId)?.endpoints?.[0]?.k === 'relay')
+      await waitForAsync(async () => (await fixture.broker.listAudit(100))
+        .some(entry => entry.action === 'session.switched' && entry.peer === daemonSide.deviceId))
+
+      // Relay stays clearly faster on later rounds, so the choice must not flap.
+      await new Promise(resolve => setTimeout(resolve, 450))
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'relay')
+      assert.equal(mainSession?.session.open, true)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('does not switch for a marginal improvement inside the hysteresis band', async () => {
+    const { connector, created } = probeConnector(kind => (kind === 'relay' ? 44 : 50))
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 80,
+      routeProbeTimeoutMs: 600,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Similar RTT daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      await new Promise(resolve => setTimeout(resolve, 700))
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
+      assert.equal(created[0]?.session.open, true)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('discovers newly advertised Tailscale routes over relay and switches to them', async () => {
+    const relayEndpoint = { k: 'relay' as const, url: 'wss://relay.example.com/ws', sid: 'discover-server', v: 2 as const }
+    const directEndpoint = { k: 'direct' as const, url: 'ws://100.64.0.4:45871/mesh' }
+    const { connector, created } = probeConnector(
+      kind => (kind === 'relay' ? 70 : 4),
+      {
+        rpc: (method) => {
+          if (method === 'routes.list') return { endpoints: [relayEndpoint, directEndpoint] }
+          return {}
+        },
+      },
+    )
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 60_000,
+      routeProbeTimeoutMs: 800,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Newly direct-capable daemon' })
+      const ticket = createPairingTicket({
+        identity: daemonSide,
+        endpoints: [relayEndpoint],
+        token: Buffer.alloc(32, 15).toString('base64url'),
+        now: Date.now(),
+      })
+      await fixture.broker.pairWithLink(ticket.link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'relay')
+      assert.equal(fixture.store.findPeer('daemons', daemonSide.deviceId)?.endpoints?.length, 1)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct', 4_000)
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.endpoint, directEndpoint.url)
+      await waitFor(() => fixture.store.findPeer('daemons', daemonSide.deviceId)?.endpoints?.[0]?.k === 'direct')
+      const endpoints = fixture.store.findPeer('daemons', daemonSide.deviceId)?.endpoints ?? []
+      assert.deepEqual(endpoints.map(endpoint => endpoint.k), ['direct', 'relay'])
+      assert.equal(endpoints[0]?.url, directEndpoint.url)
+      const directSessions = created.filter(entry => entry.kind === 'direct')
+      assert.equal(directSessions[0]?.probe, true)
+      assert.equal(directSessions[1]?.probe, true)
+      const main = directSessions[directSessions.length - 1]
+      assert.equal(main?.probe, false)
+      assert.equal(main?.session.open, true)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('requires consecutive wins and resets when the active direct route recovers', async () => {
+    let relayFast = true
+    let relayPings = 0
+    const { connector, created } = probeConnector(
+      kind => (kind === 'relay' ? (relayFast ? 3 : 80) : (relayFast ? 80 : 3)),
+      {
+        onPing: (kind) => {
+          if (kind === 'relay') relayPings += 1
+        },
+      },
+    )
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 160,
+      routeProbeTimeoutMs: 600,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Recovering direct daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      const initialDirect = created[0]?.session
+      await waitFor(() => relayPings >= 1, 3_000)
+      // One winning probe is not enough; the next round arrives after the
+      // direct path has recovered and the relay has regressed.
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
+      relayFast = false
+      await waitFor(() => relayPings >= 2, 3_000)
+      await new Promise(resolve => setTimeout(resolve, 220))
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
+      assert.equal(initialDirect?.open, true)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('keeps the active direct session when the relay cannot be probed', async () => {
+    const { connector, created, attempts } = probeConnector(kind => (kind === 'relay' ? 2 : 8), {
+      failRelay: true,
+    })
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 60,
+      routeProbeTimeoutMs: 300,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Relay-down daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      const initialDirect = created[0]?.session
+      await waitFor(() => attempts.filter(kind => kind === 'relay').length >= 2, 3_000)
+      await new Promise(resolve => setTimeout(resolve, 150))
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
+      assert.equal(initialDirect?.open, true, 'probe failures must not close the live session')
+      assert.equal(fixture.broker.state().devices.find(device => device.deviceId === daemonSide.deviceId)?.status, 'online')
+      const connection = fixture.broker.diagnostics().connections as Array<{
+        readonly deviceId: string
+        readonly routes: Array<{ readonly route: string; readonly failures: number; readonly ewmaMs: number | null }>
+      }>
+      const record = connection.find(item => item.deviceId === daemonSide.deviceId)
+      const failed = record?.routes.find(item => item.route.startsWith('relay '))
+      assert.ok((failed?.failures ?? 0) >= 1)
+      assert.equal(failed?.ewmaMs, null, 'a failed probe must not leave a stale RTT visible')
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('closes an in-flight candidate probe when the user disconnects', async () => {
+    let relayPings = 0
+    const { connector, created } = probeConnector(kind => (kind === 'relay' ? 2 : 60), {
+      onPing: (kind) => {
+        if (kind === 'relay') relayPings += 1
+      },
+    })
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 250,
+      routeProbeTimeoutMs: 800,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Disconnecting controller daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      await waitFor(() => relayPings >= 1, 3_000)
+      await fixture.broker.disconnectDevice(daemonSide.deviceId)
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId), undefined)
+      // Let any probe round that was already in flight settle.
+      await new Promise(resolve => setTimeout(resolve, 450))
+      assert.equal(created.every(entry => !entry.session.open), true, 'no probe session may survive a manual disconnect')
+      assert.equal(fixture.broker.state().devices.find(device => device.deviceId === daemonSide.deviceId)?.status, 'offline')
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('switches after consecutive active probe failures instead of a single timeout', async () => {
+    let directFails = false
+    const { connector, created } = probeConnector(() => 4, {
+      failPing: kind => kind === 'direct' && directFails,
+    })
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 120,
+      routeProbeTimeoutMs: 600,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Failing-direct daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      const initialDirect = created[0]?.session
+      directFails = true
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'relay', 3_000)
+      const relaySessions = created.filter(entry => entry.kind === 'relay')
+      assert.equal(relaySessions.length, 3, 'first miss retry, second miss probe, then a fresh normal session')
+      assert.deepEqual(relaySessions.map(entry => entry.probe), [true, true, false])
+      assert.equal(relaySessions[0]?.session.open, false)
+      assert.equal(relaySessions[1]?.session.open, false)
+      assert.equal(relaySessions[2]?.session.open, true)
+      assert.equal(initialDirect?.open, false)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('keeps a slower relay out when one active timeout recovers before the retry', async () => {
+    let directFailuresLeft = 1
+    const { connector, created, attempts } = probeConnector(
+      kind => (kind === 'relay' ? 40 : 8),
+      { failPing: kind => kind === 'direct' && directFailuresLeft-- > 0 },
+    )
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 140,
+      routeProbeTimeoutMs: 600,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Recovering direct daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      const initialDirect = created[0]?.session
+      // One probe timeout, then direct recovers; the slower relay must never
+      // become the active route on that single miss.
+      await waitFor(() => attempts.filter(kind => kind === 'relay').length >= 2, 3_000)
+      await new Promise(resolve => setTimeout(resolve, 250))
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
+      assert.equal(initialDirect?.open, true)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('never dials a relay v1 endpoint as a probe candidate', async () => {
+    const { connector, attempts } = probeConnector(kind => (kind === 'relay' ? 2 : 6))
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 70,
+      routeProbeTimeoutMs: 300,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Legacy v1 relay daemon' })
+      const ticket = createPairingTicket({
+        identity: daemonSide,
+        endpoints: [
+          { k: 'direct', url: 'ws://192.0.2.1:45871/mesh' },
+          { k: 'relay', url: 'wss://relay.example.com/ws', sid: 'legacy-v1-server', v: 1 },
+        ],
+        token: Buffer.alloc(32, 12).toString('base64url'),
+        now: Date.now(),
+      })
+      await fixture.broker.pairWithLink(ticket.link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      await new Promise(resolve => setTimeout(resolve, 400))
+      assert.equal(attempts.includes('relay'), false, 'probing v1 would replace another controller socket')
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('defers switching while remote-control traffic is active, then switches when idle', async () => {
+    let busy = true
+    const { connector } = probeConnector(kind => (kind === 'relay' ? 3 : 70))
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 90,
+      routeProbeTimeoutMs: 600,
+      portalActivity: () => ({ activeStreams: 0, websockets: busy ? 1 : 0 }),
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Busy portal daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      await fixture.broker.openPortal(daemonSide.deviceId)
+      await new Promise(resolve => setTimeout(resolve, 550))
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct', 'an active WebSocket must not be cut')
+      busy = false
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'relay', 4_000)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('suppresses daemon audit and lastSeen churn for quiet probe inbound sessions', async () => {
+    const fixture = await makeBroker()
+    try {
+      const descriptor = generateDeviceIdentity({ name: 'Probing controller' })
+      const session = new FakeMeshSession()
+      const before = (await fixture.broker.listAudit(100)).length
+      fixture.broker.noteInboundOpened(descriptor.deviceId, session, true)
+      assert.equal(fixture.broker.canAcceptInbound(), true)
+      fixture.broker.noteInboundClosed(descriptor.deviceId, session, 'inbound', true)
+      await new Promise(resolve => setTimeout(resolve, 50))
+      const after = await fixture.broker.listAudit(100)
+      assert.equal(after.length, before, 'probe sessions must not append session audit rows')
+      assert.equal(after.some(entry => entry.peer === descriptor.deviceId), false)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('redacts query tokens from route endpoints in state and diagnostics', async () => {
+    const { connector } = probeConnector(() => 5)
+    const fixture = await makeBroker({ connector, routeProbeIntervalMs: 0 })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Query URL daemon' })
+      const ticket = createPairingTicket({
+        identity: daemonSide,
+        endpoints: [{ k: 'direct', url: 'ws://192.0.2.1:45871/mesh?token=top-secret-token' }],
+        token: Buffer.alloc(32, 13).toString('base64url'),
+        now: Date.now(),
+      })
+      await fixture.broker.pairWithLink(ticket.link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.endpoint, 'ws://192.0.2.1:45871/mesh')
+      assert.equal(JSON.stringify(fixture.broker.state()).includes('top-secret-token'), false)
+      assert.equal(JSON.stringify(fixture.broker.diagnostics()).includes('top-secret-token'), false)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('samples RTT shortly after connecting instead of waiting for the long interval', async () => {
+    const { connector } = probeConnector(() => 5)
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 60_000,
+      routeProbeTimeoutMs: 600,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Fast first sample daemon' })
+      // Only one cached endpoint: the old `endpoints.length < 2` skip meant
+      // such devices never got a latency sample at all.
+      const singleEndpointTicket = createPairingTicket({
+        identity: daemonSide,
+        endpoints: [{ k: 'direct', url: 'ws://192.0.2.1:45871/mesh' }],
+        token: Buffer.alloc(32, 14).toString('base64url'),
+        now: Date.now(),
+      })
+      await fixture.broker.pairWithLink(singleEndpointTicket.link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      // The regular interval is 60 s here; only the post-connect initial probe
+      // can populate a fresh latency report this quickly.
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.rttMs !== undefined, 2_000)
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
+      assert.ok((deviceRoute(fixture, daemonSide.deviceId)?.rttMs ?? Infinity) < 500)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('runs a pending quick retry after a slow candidate on another device finishes', async () => {
+    const flakyDevice = generateDeviceIdentity({ name: 'Flaky direct daemon' })
+    const slowDevice = generateDeviceIdentity({ name: 'Slow candidate daemon' })
+    let flakyFailuresLeft = 1
+    let slowRelayFinishedAt: number | undefined
+    let flakyRecoveredAt: number | undefined
+    const { connector } = probeConnector(() => 5, {
+      beforeConnect: async (kind, deviceId) => {
+        if (kind === 'relay' && deviceId === slowDevice.deviceId) {
+          await new Promise(resolve => setTimeout(resolve, 1_500))
+          slowRelayFinishedAt = performance.now()
+        }
+      },
+      failPing: (kind, deviceId) => {
+        if (kind !== 'direct' || deviceId !== flakyDevice.deviceId || flakyFailuresLeft === 0) return false
+        flakyFailuresLeft -= 1
+        return true
+      },
+      onPing: (kind, deviceId) => {
+        if (kind !== 'direct' || deviceId !== flakyDevice.deviceId || flakyFailuresLeft > 0) return
+        if (flakyRecoveredAt === undefined) flakyRecoveredAt = performance.now()
+      },
+    })
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 1_000,
+      routeProbeTimeoutMs: 3_000,
+    })
+    try {
+      await fixture.broker.pairWithLink(dualEndpointTicket(flakyDevice).link)
+      await waitFor(() => deviceRoute(fixture, flakyDevice.deviceId)?.kind === 'direct')
+      await fixture.broker.pairWithLink(dualEndpointTicket(slowDevice).link)
+      await waitFor(() => deviceRoute(fixture, slowDevice.deviceId)?.kind === 'direct')
+      assert.deepEqual(
+        fixture.store.getPeers().daemons.map(peer => peer.deviceId),
+        [flakyDevice.deviceId, slowDevice.deviceId],
+        'the flaky device must be probed before the slow one for this timing check',
+      )
+      await waitFor(() => flakyRecoveredAt !== undefined, 5_000)
+      assert.ok(slowRelayFinishedAt !== undefined)
+      // The 1 s retry fired while the slow device was still probing. Pending
+      // retry must run immediately after that pass instead of waiting for the
+      // next 1 s regular tick (which would be ~0.5 s later here).
+      assert.ok(
+        (flakyRecoveredAt ?? Infinity) - slowRelayFinishedAt < 300,
+        `quick retry was delayed: ${String((flakyRecoveredAt ?? 0) - slowRelayFinishedAt)} ms`,
+      )
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('aborts an in-flight candidate dial when the user disconnects', async () => {
+    let relayAborts = 0
+    const { connector, created, attempts } = probeConnector(() => 4, {
+      hangRelay: true,
+      onRelayAbort: () => { relayAborts += 1 },
+    })
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 80,
+      routeProbeTimeoutMs: 1_000,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'Slow relay-dial daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      const initialDirect = created[0]?.session
+      // Wait until the probe is actually inside the hanging relay dial.
+      await waitFor(() => attempts.includes('relay'), 2_000)
+      await fixture.broker.disconnectDevice(daemonSide.deviceId)
+      await waitFor(() => relayAborts >= 1, 1_000)
+      await new Promise(resolve => setTimeout(resolve, 250))
+      assert.equal(created.length, 1, 'the aborted candidate must never become a session')
+      assert.equal(initialDirect?.open, false)
+      assert.equal(fixture.broker.state().devices.find(device => device.deviceId === daemonSide.deviceId)?.status, 'offline')
+      const diagnostics = fixture.broker.diagnostics() as {
+        readonly connections: Array<{ readonly deviceId: string; readonly activeRoute: unknown }>
+      }
+      assert.equal(diagnostics.connections.find(item => item.deviceId === daemonSide.deviceId)?.activeRoute, null)
     } finally {
       await fixture.cleanup()
     }

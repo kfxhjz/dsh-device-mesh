@@ -464,6 +464,15 @@ function statusDetailLine(device: MeshDeviceView, t: Translate): UiChild {
   return el('span', { className: 'dm-muted' }, detail)
 }
 
+/** Active carrier + smoothed latency chosen by the host's RTT probe. */
+function routeLine(device: MeshDeviceView, t: Translate): UiChild {
+  const route = device.route
+  if (route === undefined) return null
+  const kind = route.kind === 'direct' ? t('devices.routeDirect') : t('devices.routeRelay')
+  const latency = route.rttMs === undefined ? '' : ` · ${Math.round(route.rttMs)} ms`
+  return el('span', { title: route.endpoint }, `${t('devices.route')}: ${kind}${latency}`)
+}
+
 interface DeviceActions {
   readonly onConnect: (device: MeshDeviceView) => void
   readonly onDisconnect: (device: MeshDeviceView) => void
@@ -526,6 +535,7 @@ function DeviceCard(props: {
       el('span', null, platformLabel(device.platform, t)),
       el('span', null, `${t('devices.scope')}: ${scopeLabel(device.scope, t)}`),
       el('span', null, `${t('devices.lastSeen')}: ${formatRelativeTime(device.lastSeenAt, t)}`),
+      routeLine(device, t),
       el('span', { className: 'dm-mono', title: device.deviceId }, device.deviceId)),
     statusDetailLine(device, t),
     device.controlsMe && !device.controllable && !device.revoked

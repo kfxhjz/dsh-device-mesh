@@ -19,6 +19,7 @@ import {
   createPairingTicket,
   hashPairingToken,
   insecureRelayEndpointUrls,
+  parseAdvertisedEndpoints,
   parsePairingLink,
   verifyPairingTicket,
 } from '../../src/host/pairing.ts'
@@ -138,6 +139,17 @@ describe('pairing: tickets', () => {
     })
     assert.equal(created.tokenHash, hashPairingToken(created.ticket.tok))
     assert.equal(parsePairingLink(created.link).id, identity.deviceId)
+  })
+})
+
+describe('pairing: advertised route validation', () => {
+  it('rejects oversized route lists but accepts a bounded direct/relay list', () => {
+    const many: PairingEndpoint[] = Array.from({ length: 33 }, (_value, index) => ({
+      k: 'direct' as const,
+      url: `ws://192.0.2.${String(index + 1)}:45871/mesh`,
+    }))
+    assert.throws(() => parseAdvertisedEndpoints(many), PairingError)
+    assert.deepEqual(parseAdvertisedEndpoints(ENDPOINTS), ENDPOINTS)
   })
 })
 

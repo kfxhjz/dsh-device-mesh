@@ -24,7 +24,7 @@ function readFallbackPackageVersion(): string {
   } catch {
     // Bundled builds inject `__DSH_DEVICE_MESH_VERSION__` via esbuild define.
   }
-  return '0.1.17'
+  return '0.1.18'
 }
 
 /** Package name; also the Cordis loader row id and client module id. */
@@ -78,6 +78,42 @@ export const ENDPOINT_DIAL_TIMEOUT_MS = 8_000
 
 /** How often an online controller session's application heartbeat is sampled. */
 export const SESSION_PING_INTERVAL_MS = 30_000
+
+/** How often the controller compares every reachable route's application RTT. */
+export const ROUTE_PROBE_INTERVAL_MS = 30_000
+
+/** Bound for dialing + authenticating + pinging one candidate route. */
+export const ROUTE_PROBE_TIMEOUT_MS = 5_000
+
+/** Delay before the first RTT sample after a controller session comes online. */
+export const ROUTE_INITIAL_PROBE_MS = 500
+
+/** Bound for asking the daemon for its currently advertised routes. */
+export const ROUTE_DISCOVERY_TIMEOUT_MS = 2_000
+
+/**
+ * Switch only when an alternative's smoothed RTT is at least this fraction
+ * lower than the active route's. Keeps normal jitter from flapping the session.
+ */
+export const ROUTE_SWITCH_MIN_IMPROVEMENT = 0.2
+
+/** Require the absolute saving to be noticeable even on very fast links. */
+export const ROUTE_SWITCH_MIN_DELTA_MS = 10
+
+/** Consecutive probe rounds an alternative must beat the active route. */
+export const ROUTE_SWITCH_WINS = 2
+
+/** Consecutive failed probes of the active route before forced failover. */
+export const ROUTE_ACTIVE_FAILURE_THRESHOLD = 2
+
+/** Quick re-check delay after the first failed active-route probe. */
+export const ROUTE_ACTIVE_RETRY_MS = 2_000
+
+/** EWMA weight for the newest RTT sample (the rest keeps earlier history). */
+export const ROUTE_RTT_EWMA_ALPHA = 0.3
+
+/** Longest a failed route may be skipped before it is probed again. */
+export const ROUTE_PROBE_FAILURE_MAX_MS = 5 * 60_000
 
 /** Reconnect backoff floor / ceiling for controller connections. */
 export const RECONNECT_MIN_MS = 1_000

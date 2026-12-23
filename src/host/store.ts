@@ -267,10 +267,20 @@ async function acquireStateLock(
     let handle: FileHandle | undefined
     try {
       handle = await open(lockPath, 'wx', 0o600)
+      const owned = handle
+      const created = await owned.stat()
       await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }))
       return async () => {
-        await handle?.close().catch(() => {})
-        await unlink(lockPath).catch(() => {})
+        await owned.close().catch(() => {})
+        // Only remove the path while it still names the inode we created. If
+        // a stale-lock race ever replaced it, deleting the new owner's lock
+        // would let two processes enter the critical section.
+        try {
+          const latest = await stat(lockPath)
+          if (latest.ino === created.ino) await unlink(lockPath).catch(() => {})
+        } catch {
+          // Already removed (or unreadable): nothing to release.
+        }
       }
     } catch (error) {
       if (handle !== undefined) await handle.close().catch(() => {})
@@ -278,24 +288,21 @@ async function acquireStateLock(
       try {
         const info = await stat(lockPath)
         const ageMs = Date.now() - info.mtimeMs
-        if (ageMs > staleMs) {
-          const ownerPid = await readLockPid(lockPath)
-          // Re-verify the lock inode and mtime after reading the PID so a
-          // freshly created zero-byte lock from a competing winner is never
-          // misidentified as an abandoned lock.
-          const latest = await stat(lockPath)
-          if (latest.ino !== info.ino || latest.mtimeMs !== info.mtimeMs) continue
-          const ownerDead = ownerPid === undefined || !isLocalPidAlive(ownerPid)
-          if (ownerDead || ageMs > hardStaleMs) {
-            // Atomically rename before unlinking so two waiters racing to break
-            // the same stale lock cannot delete a winner's newly created lock.
-            const staleCopy = `${lockPath}.stale-${process.pid.toString(36)}-${randomBytes(4).toString('hex')}`
-            await rename(lockPath, staleCopy).then(
-              () => unlink(staleCopy).catch(() => {}),
-              () => undefined,
-            )
-            continue
-          }
+        const ownerPid = await readLockPid(lockPath)
+        // Re-verify the lock inode and mtime after reading the PID so a
+        // freshly created zero-byte lock from a competing winner is never
+        // misidentified as an abandoned lock.
+        const latest = await stat(lockPath)
+        if (latest.ino !== info.ino || latest.mtimeMs !== info.mtimeMs) continue
+        // A lock naming a dead local process is abandoned immediately, even if
+        // its mtime is fresh: that is the normal shape right after DSH is
+        // restarted and the previous owner could not run its cleanup. A file
+        // whose writer never got as far as writing a readable PID is only
+        // broken after the usual stale window.
+        const ownerDead = ownerPid !== undefined && !isLocalPidAlive(ownerPid)
+        const unknownOwnerStale = ownerPid === undefined && ageMs > staleMs
+        if (ownerDead || unknownOwnerStale || ageMs > hardStaleMs) {
+          if (await tryBreakStaleLock(lockPath, staleMs, hardStaleMs)) continue
         }
       } catch {
         continue
@@ -304,6 +311,93 @@ async function acquireStateLock(
         throw new Error('device-mesh: timed out waiting for the state lock')
       }
       await delay(8 + Math.floor(Math.random() * 20))
+    }
+  }
+}
+
+/**
+ * Break an abandoned state lock under a short-lived breaker mutex.
+ *
+ * Without the breaker, two waiters can both validate the same stale inode and
+ * then rename by path: the second rename would move the first winner's fresh
+ * lock and let both enter the critical section. The breaker serializes that
+ * check-then-rename sequence; inside it the stale inode is re-validated and the
+ * renamed file is checked again before it is deleted.
+ */
+async function tryBreakStaleLock(
+  lockPath: string,
+  staleMs: number,
+  hardStaleMs: number,
+): Promise<boolean> {
+  const breakerPath = `${lockPath}.breaker`
+  let breaker: FileHandle | undefined
+  try {
+    breaker = await open(breakerPath, 'wx', 0o600)
+    await breaker.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }))
+  } catch (error) {
+    if (breaker !== undefined) await breaker.close().catch(() => {})
+    if (errorCode(error) !== 'EEXIST') return false
+    // A breaker is only held for a few filesystem operations. If its owner
+    // crashed inside that tiny window, recover it after a short grace period;
+    // a long-lived breaker is also treated as abandoned.
+    try {
+      const info = await stat(breakerPath)
+      const ageMs = Date.now() - info.mtimeMs
+      const pid = await readLockPid(breakerPath)
+      const ownerDead = pid !== undefined && !isLocalPidAlive(pid)
+      if ((ownerDead && ageMs > 250) || ageMs > 60_000) {
+        const latest = await stat(breakerPath)
+        if (latest.ino === info.ino && latest.mtimeMs === info.mtimeMs) {
+          await unlink(breakerPath).catch(() => {})
+        }
+      }
+    } catch {
+      // Breaker vanished between open and stat: next loop should succeed.
+    }
+    return false
+  }
+  let breakerIno: number | undefined
+  try {
+    breakerIno = (await breaker.stat()).ino
+  } catch {
+    // The cleanup in `finally` simply skips removal if we cannot identify it.
+  }
+  try {
+    const info = await stat(lockPath)
+    const ageMs = Date.now() - info.mtimeMs
+    const ownerPid = await readLockPid(lockPath)
+    const latest = await stat(lockPath)
+    if (latest.ino !== info.ino || latest.mtimeMs !== info.mtimeMs) return false
+    const ownerDead = ownerPid !== undefined && !isLocalPidAlive(ownerPid)
+    const unknownOwnerStale = ownerPid === undefined && ageMs > staleMs
+    if (!(ownerDead || unknownOwnerStale || ageMs > hardStaleMs)) return false
+    const staleCopy = `${lockPath}.stale-${process.pid.toString(36)}-${randomBytes(4).toString('hex')}`
+    try {
+      await rename(lockPath, staleCopy)
+    } catch {
+      return false
+    }
+    const moved = await stat(staleCopy).catch(() => undefined)
+    if (moved === undefined) return false
+    if (moved.ino !== info.ino) {
+      // The path changed between validation and rename despite the breaker.
+      // Preserve the other owner's lock; never delete an unverified inode.
+      await rename(staleCopy, lockPath).catch(() => undefined)
+      return false
+    }
+    await unlink(staleCopy).catch(() => undefined)
+    return true
+  } catch {
+    return false
+  } finally {
+    await breaker.close().catch(() => {})
+    if (breakerIno !== undefined) {
+      try {
+        const latest = await stat(breakerPath)
+        if (latest.ino === breakerIno) await unlink(breakerPath).catch(() => undefined)
+      } catch {
+        // Already gone.
+      }
     }
   }
 }

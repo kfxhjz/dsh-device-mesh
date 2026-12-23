@@ -208,6 +208,12 @@ export interface ClientAuthMessage {
       readonly kind: 'paired'
       /** Ed25519(controller signSk, h || 'client_auth'). */
       readonly sig: string
+      /**
+       * Controller is only measuring this carrier's RTT and will close the
+       * session after one ping. Daemons keep such sessions inside the inbound
+       * cap but suppress session audit/last-seen bookkeeping for them.
+       */
+      readonly probe?: true
     }
     | {
       readonly kind: 'pair-token'
@@ -397,6 +403,20 @@ export interface MeshDeviceView {
   readonly remoteWorkspacesAt?: string
   /** The list was trimmed to fit the 64 KiB `workspaces.list` result. */
   readonly remoteWorkspacesTruncated?: boolean
+  /**
+   * Controller-side active carrier for this peer. Present only while this
+   * machine holds an open controller session to it; `rttMs` is the EWMA of
+   * recent probe pings on that carrier.
+   */
+  readonly route?: MeshRouteView
+}
+
+/** Small, secret-free description of the carrier a controller session uses. */
+export interface MeshRouteView {
+  readonly kind: 'direct' | 'relay'
+  readonly endpoint: string
+  /** Smoothed round-trip time in milliseconds, when at least one sample exists. */
+  readonly rttMs?: number
 }
 
 export interface MeshHostState {
@@ -495,6 +515,7 @@ export type AuditAction =
   | 'auth.failed'
   | 'session.opened'
   | 'session.closed'
+  | 'session.switched'
   | 'portal.opened'
   | 'portal.closed'
   | 'relay.connected'

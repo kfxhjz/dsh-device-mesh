@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -302,6 +303,90 @@ describe('store: helpers', () => {
       )
     } finally {
       await temp.cleanup()
+    }
+  })
+})
+
+describe('store: cross-process state lock recovery', () => {
+  async function exitedPid(): Promise<number> {
+    const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' })
+    const pid = child.pid
+    await new Promise<void>((resolve, reject) => {
+      child.once('exit', () => { resolve() })
+      child.once('error', reject)
+    })
+    assert.ok(pid !== undefined && pid > 0)
+    return pid
+  }
+
+  it('breaks a fresh lock immediately when its owning process is dead', async () => {
+    const temp = await makeTempDir()
+    try {
+      const deadPid = await exitedPid()
+      await writeFile(
+        join(temp.dir, '.state.lock'),
+        JSON.stringify({ pid: deadPid, at: Date.now() }),
+        { mode: 0o600 },
+      )
+      const startedAt = Date.now()
+      const store = await MeshStore.open({
+        home: temp.dir,
+        lockTimeoutMs: 1_500,
+        staleLockMs: 15_000,
+      })
+      try {
+        // Before this fix a fresh lock was only inspected after staleLockMs
+        // (15 s), so a fast restart failed the 5 s plugin activation timeout.
+        assert.ok(Date.now() - startedAt < 1_000)
+        assert.ok(store.getIdentity().deviceId.length > 0)
+      } finally {
+        await store.close()
+      }
+      await assert.rejects(() => stat(join(temp.dir, '.state.lock')), { code: 'ENOENT' })
+    } finally {
+      await temp.cleanup()
+    }
+  })
+
+  it('does not break a fresh lock owned by a live process', async () => {
+    const temp = await makeTempDir()
+    try {
+      const lock = join(temp.dir, '.state.lock')
+      await writeFile(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { mode: 0o600 })
+      await assert.rejects(
+        () => MeshStore.open({ home: temp.dir, lockTimeoutMs: 120, staleLockMs: 15_000 }),
+        /timed out waiting for the state lock/u,
+      )
+      assert.equal(JSON.parse(await readFile(lock, 'utf8')).pid, process.pid)
+    } finally {
+      await temp.cleanup()
+    }
+  })
+
+  it('serializes concurrent openers when they all see the same dead-owner lock', async () => {
+    const deadPid = await exitedPid()
+    for (let round = 0; round < 8; round += 1) {
+      const temp = await makeTempDir()
+      try {
+        await writeFile(
+          join(temp.dir, '.state.lock'),
+          JSON.stringify({ pid: deadPid, at: Date.now() }),
+          { mode: 0o600 },
+        )
+        const stores = await Promise.all(Array.from({ length: 4 }, () => MeshStore.open({
+          home: temp.dir,
+          lockTimeoutMs: 2_000,
+          staleLockMs: 15_000,
+        })))
+        try {
+          const ids = new Set(stores.map(store => store.getIdentity().deviceId))
+          assert.equal(ids.size, 1, `round ${round}: every concurrent opener must adopt one identity`)
+        } finally {
+          await Promise.all(stores.map(store => store.close()))
+        }
+      } finally {
+        await temp.cleanup()
+      }
     }
   })
 })

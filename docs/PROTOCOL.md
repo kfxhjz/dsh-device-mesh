@@ -1,7 +1,7 @@
 # DSH Device Mesh Wire Protocol v1
 [简体中文](zh/PROTOCOL.zh.md) | English
 
-Status: **stable for wire protocol v1** (plugin `0.1.17`). This document is normative;
+Status: **stable for wire protocol v1** (plugin `0.1.18`). This document is normative;
 `src/shared/protocol.ts` is the executable form of the contract.
 
 ## Contents
@@ -224,6 +224,11 @@ The daemon replies with a sealed `server_auth`:
 2. For `paired`, the daemon checks revocation and grant expiry, then verifies the
    controller signature. Unknown, revoked or expired peers fail with
    `mesh/unauthorized`/`mesh/revoked` and close `4403`.
+   The paired auth object MAY also carry `"probe": true` when the controller is
+   only measuring RTT and will close the session after one ping. The daemon
+   still counts that session toward the inbound caps, but suppresses
+   `session.opened`/`session.closed` audit rows and `lastSeenAt` updates for it.
+   Older daemons ignore the unknown field and audit the session normally.
 3. For `pair-token`, the daemon checks `daemonId`, the token hash, expiry and
    unused state, then queues a local approval and replies `approval: "pending"`
    with a `requestId`. Until approval, only `pair.status` is allowed and no portal
@@ -300,6 +305,7 @@ Control JSON travels inside `0x10`:
 | Method | Params | Result | Notes |
 |---|---|---|---|
 | `info` | `{}` | `{ device: { deviceId, name, platform, signPk, dhPk, appVersion }, protocol: 1, capabilities: ["rpc","portal","workspaces","pairing","relay"], hostLabel }` | First call after authentication. |
+| `routes.list` | `{}` | `{ endpoints: [PairingEndpoint] }` | Requires a control grant. The daemon's currently advertised direct and relay endpoints, used by the controller's RTT probe to discover a direct listener enabled after pairing. Older daemons answer `mesh/not-found`; controllers keep their cached ticket endpoints. |
 | `workspaces.list` | `{ refresh?: boolean }` | `{ updatedAt, workspaces: [Workspace], truncated?: boolean }` | Cached 60 s unless `refresh` is true; `truncated` means the wire budget dropped rows. |
 | `workspaces.subscribe` | `{ intervalMs?: number }` | `{ ok: true }` | Acknowledged; v1 controllers poll. |
 | `workspaces.subscribe` | `{}` | `{ ok: true }` | No-op in v1; controllers poll. |

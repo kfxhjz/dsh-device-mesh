@@ -14,7 +14,7 @@ import { getMeshSnapshot, meshApi, refreshMeshState, subscribeMesh } from './api
 import { remoteRefreshDue } from './remote-status.js'
 import { REMOTE_PANE_VISIBILITY_EVENT, hideRemotePane, remotePaneDevice, remotePaneSession } from './remote-pane.js'
 import { getSelectedHost, requestAddHost, setSelectedHost, subscribeHost } from './host-store.js'
-import type { MeshDeviceView, WorkspaceSummary } from '../shared/protocol.js'
+import type { DevicePlatform, MeshDeviceView, MeshRouteView, WorkspaceSummary } from '../shared/protocol.js'
 import type { RemoteNewSessionRequest, RemotePaneAction, RemotePaneActionRequest, Translate } from './types.js'
 
 export interface SidebarHostOptions {
@@ -37,7 +37,12 @@ interface HostView {
   readonly name: string
   readonly status: string
   readonly local: boolean
+  readonly platform: DevicePlatform
+  readonly route?: MeshRouteView
+  readonly localLatencyMs?: number
 }
+
+type HostNetworkKind = 'local' | 'tailscale' | 'lan' | 'direct' | 'relay'
 
 const BAR_ATTR = 'data-device-mesh-host-bar'
 const TOGGLE_ATTR = 'data-device-mesh-host-toggle'
@@ -118,6 +123,158 @@ function hostRailGlyph(): SVGSVGElement {
   return svg
 }
 
+/** Small stroke icon builder shared by the host rows and their network badges. */
+function strokeGlyph(
+  size: number,
+  paths: readonly string[],
+  dots: readonly (readonly [number, number, number])[] = [],
+): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('width', String(size))
+  svg.setAttribute('height', String(size))
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.7')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  for (const d of paths) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    path.setAttribute('d', d)
+    svg.append(path)
+  }
+  for (const [cx, cy, radius] of dots) {
+    const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+    dot.setAttribute('cx', String(cx))
+    dot.setAttribute('cy', String(cy))
+    dot.setAttribute('r', String(radius))
+    dot.setAttribute('fill', 'currentColor')
+    dot.setAttribute('stroke', 'none')
+    svg.append(dot)
+  }
+  return svg
+}
+
+/** Device-type glyph for one host row, chosen from the platform it reported. */
+function hostDeviceGlyph(platform: DevicePlatform): SVGSVGElement {
+  switch (platform) {
+    case 'darwin':
+      // Laptop with a thin base.
+      return strokeGlyph(18, ['M5 5h14v10H5z', 'M3 17h18l-1.5 2.5H4.5z'])
+    case 'win32':
+      return strokeGlyph(18, ['M3 4h18v12H3z', 'M8 20h8', 'M12 16v4'])
+    case 'linux':
+      // Two stacked server bays.
+      return strokeGlyph(18, ['M5 4h14v6H5z', 'M5 13h14v6H5z'], [[8, 7, 0.8], [8, 16, 0.8]])
+    case 'android':
+    case 'ios':
+      return strokeGlyph(18, ['M7 2h10v20H7z', 'M11 19h2'])
+    case 'web':
+    case 'unknown':
+    default:
+      return strokeGlyph(18, ['M3 4h18v12H3z', 'M8 20h8', 'M12 16v4'])
+  }
+}
+
+/** Tailscale's CGNAT range, ULA prefix and MagicDNS suffix. */
+function isTailscaleHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/gu, '').toLowerCase()
+  if (host.endsWith('.ts.net')) return true
+  if (host.includes(':')) return host.startsWith('fd7a:115c:a1e0:')
+  const octets = host.split('.').map(Number)
+  if (octets.length !== 4 || octets.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false
+  return octets[0] === 100 && (octets[1] ?? 0) >= 64 && (octets[1] ?? 0) <= 127
+}
+
+/** RFC 1918 / RFC 4193 / link-local addresses that imply a LAN path. */
+function isLanHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/gu, '').toLowerCase()
+  if (host.includes(':')) {
+    return host.startsWith('fc') || host.startsWith('fd')
+      || host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')
+  }
+  const octets = host.split('.').map(Number)
+  if (octets.length !== 4 || octets.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false
+  const [a, b] = octets
+  return a === 10
+    || (a === 172 && (b ?? 0) >= 16 && (b ?? 0) <= 31)
+    || (a === 192 && b === 168)
+    || (a === 169 && b === 254)
+}
+
+function hostNetworkKind(host: HostView): HostNetworkKind | undefined {
+  if (host.local) return 'local'
+  if (host.route === undefined) return undefined
+  if (host.route.kind === 'relay') return 'relay'
+  try {
+    const hostname = new URL(host.route.endpoint).hostname
+    if (isTailscaleHost(hostname)) return 'tailscale'
+    if (isLanHost(hostname)) return 'lan'
+  } catch {
+    // A malformed/legacy endpoint still counts as a direct path.
+  }
+  return 'direct'
+}
+
+function hostNetworkGlyph(kind: HostNetworkKind): SVGSVGElement {
+  switch (kind) {
+    case 'local':
+      return strokeGlyph(12, ['M3 4h18v12H3z', 'M8 20h8', 'M12 16v4'])
+    case 'tailscale':
+      return strokeGlyph(12, [], [
+        [5, 5, 1.5], [12, 5, 1.5], [19, 5, 1.5],
+        [5, 12, 1.5], [12, 12, 1.5], [19, 12, 1.5],
+        [5, 19, 1.5], [12, 19, 1.5], [19, 19, 1.5],
+      ])
+    case 'relay':
+      return strokeGlyph(12, [
+        'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18Z',
+        'M3 12h18',
+        'M12 3c2.5 2.5 4 5.6 4 9s-1.5 6.5-4 9c-2.5-2.5-4-5.6-4-9s1.5-6.5 4-9Z',
+      ])
+    case 'lan':
+      return strokeGlyph(12, ['M4 5h6v5H4z', 'M14 5h6v5h-6z', 'M7 15h10v4H7z', 'M7 10v2h10v-2'])
+    case 'direct':
+      return strokeGlyph(12, [
+        'M10 14a4 4 0 0 0 5.7 0l2-2a4 4 0 0 0-5.7-5.7l-1 1',
+        'M14 10a4 4 0 0 0-5.7 0l-2 2a4 4 0 0 0 5.7 5.7l1-1',
+      ])
+  }
+}
+
+function hostEndpointHost(endpoint: string): string {
+  try {
+    return new URL(endpoint).host
+  } catch {
+    return endpoint
+  }
+}
+
+function hostNetworkLabel(host: HostView, kind: HostNetworkKind | undefined, t: Translate): string {
+  if (kind === undefined) return t(`status.${host.status}`)
+  switch (kind) {
+    case 'local':
+      return t('host.networkLocal')
+    case 'tailscale':
+      return `${t('host.networkTailscale')} ${hostEndpointHost(host.route?.endpoint ?? '')}`
+    case 'lan':
+      return `${t('host.networkLan')} ${hostEndpointHost(host.route?.endpoint ?? '')}`
+    case 'direct':
+      return `${t('host.networkDirect')} ${hostEndpointHost(host.route?.endpoint ?? '')}`
+    case 'relay':
+      return `${t('host.networkRelay')} ${hostEndpointHost(host.route?.endpoint ?? '')}`
+  }
+}
+
+function hostLatencyLabel(host: HostView): string | undefined {
+  const value = host.local ? host.localLatencyMs : host.route?.rttMs
+  if (value === undefined || !Number.isFinite(value) || value < 0) return undefined
+  if (value < 1) return '<1ms'
+  if (value < 10) return `${value.toFixed(1)}ms`
+  return `${Math.round(value)}ms`
+}
+
 function hostsOf(snapshot: ReturnType<typeof getMeshSnapshot>): { hosts: readonly HostView[]; selected: string } {
   const state = snapshot.state
   const selected = getSelectedHost()
@@ -125,7 +282,14 @@ function hostsOf(snapshot: ReturnType<typeof getMeshSnapshot>): { hosts: readonl
   return {
     selected,
     hosts: [
-      { id: 'local', name: state.self.name, status: 'online', local: true },
+      {
+        id: 'local',
+        name: state.self.name,
+        status: 'online',
+        local: true,
+        platform: state.self.platform,
+        ...(snapshot.localLatencyMs === null ? {} : { localLatencyMs: snapshot.localLatencyMs }),
+      },
       // Only peers this machine can actually control are remote hosts. A
       // controller-only peer is managed from the Devices panel; offering it
       // here opened a mirror that could only fail with "device is not paired as
@@ -137,6 +301,8 @@ function hostsOf(snapshot: ReturnType<typeof getMeshSnapshot>): { hosts: readonl
           name: device.name,
           status: device.status,
           local: false,
+          platform: device.platform,
+          ...(device.route === undefined ? {} : { route: device.route }),
         })),
     ],
   }
@@ -156,10 +322,6 @@ function button(className: string, label: string, onClick: () => void): HTMLButt
   element.textContent = label
   element.addEventListener('click', (event) => { event.stopPropagation(); onClick() })
   return element
-}
-
-function pill(className: string, label: string): HTMLSpanElement {
-  return span(`dm-pill ${className}`, label)
 }
 
 /**
@@ -336,11 +498,11 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   }
 
   /** Position one floating menu below its anchor, flipping above when short. */
-  const positionFloating = (anchor: HTMLElement, target: HTMLElement | null): void => {
+  const positionFloating = (anchor: HTMLElement, target: HTMLElement | null, insetLeft = 0): void => {
     if (target === null) return
     const rect = anchor.getBoundingClientRect()
     const height = target.offsetHeight
-    target.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 300))}px`
+    target.style.left = `${Math.max(8, Math.min(rect.left + insetLeft, window.innerWidth - 300))}px`
     if (window.innerHeight - rect.bottom >= height + 12) {
       target.style.top = `${rect.bottom + 6}px`
       target.style.bottom = 'auto'
@@ -350,7 +512,12 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     }
   }
 
-  const positionMenu = (anchor: HTMLElement): void => { positionFloating(anchor, menu) }
+  const positionMenu = (anchor: HTMLElement): void => {
+    // The expanded toggle carries 8px inner padding. Align the menu's outer
+    // edge with its content (icon/name), not with the invisible button box.
+    const insetLeft = anchor.closest('.dm-host-context-rail') === null ? 8 : 0
+    positionFloating(anchor, menu, insetLeft)
+  }
 
   const viewChoice = (
     group: HTMLElement,
@@ -496,14 +663,23 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       row.setAttribute(HOST_ATTR, host.id)
       const dot = document.createElement('span')
       dot.className = `dm-host-dot dm-host-dot-${host.status}`
-      row.append(dot)
+      const icon = span('dm-host-item-icon')
+      icon.append(hostDeviceGlyph(host.platform))
       const body = document.createElement('span')
       body.className = 'dm-host-item-text'
-      body.append(
-        span('dm-host-item-name', host.name),
-        span('dm-muted', host.local ? options.t('host.local') : options.t(`status.${host.status}`)),
-      )
-      row.append(body, pill(host.local ? '' : 'dm-pill-remote', host.local ? options.t('host.local') : options.t('devices.remoteBadge')))
+      const nameRow = span('dm-host-item-name-row')
+      nameRow.append(span('dm-host-item-name', host.name))
+      const latency = hostLatencyLabel(host)
+      if (latency !== undefined) nameRow.append(span('dm-host-item-latency', latency))
+      const kind = hostNetworkKind(host)
+      const network = span('dm-host-item-network')
+      if (kind !== undefined) network.append(hostNetworkGlyph(kind))
+      network.append(span('dm-host-item-network-text', hostNetworkLabel(host, kind, options.t)))
+      body.append(nameRow, network)
+      row.append(dot, icon, body)
+      if (host.route !== undefined) {
+        row.title = `${host.route.endpoint}`
+      }
       menu.append(row)
     }
 

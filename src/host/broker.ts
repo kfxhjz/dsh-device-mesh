@@ -33,13 +33,14 @@ import type {
   RelayClientOptions,
   TransportCloseInfo,
 } from '../shared/transport.ts'
-import { DIRECT_MAX_CONNECTIONS, HANDSHAKE_TIMEOUT_MS, isRecord, MAX_INBOUND_SESSIONS, MAX_INBOUND_SESSIONS_PER_CONTROLLER, ENDPOINT_DIAL_TIMEOUT_MS, PAIRING_APPROVAL_TIMEOUT_MS, PAIRING_CONNECT_TIMEOUT_MS, RECONNECT_MAX_MS, RECONNECT_MIN_MS, SESSION_PING_INTERVAL_MS, silentLogger } from './config.ts'
+import { DIRECT_MAX_CONNECTIONS, HANDSHAKE_TIMEOUT_MS, isRecord, MAX_INBOUND_SESSIONS, MAX_INBOUND_SESSIONS_PER_CONTROLLER, ENDPOINT_DIAL_TIMEOUT_MS, PAIRING_APPROVAL_TIMEOUT_MS, PAIRING_CONNECT_TIMEOUT_MS, RECONNECT_MAX_MS, RECONNECT_MIN_MS, ROUTE_ACTIVE_FAILURE_THRESHOLD, ROUTE_ACTIVE_RETRY_MS, ROUTE_DISCOVERY_TIMEOUT_MS, ROUTE_INITIAL_PROBE_MS, ROUTE_PROBE_FAILURE_MAX_MS, ROUTE_PROBE_INTERVAL_MS, ROUTE_PROBE_TIMEOUT_MS, ROUTE_RTT_EWMA_ALPHA, ROUTE_SWITCH_MIN_DELTA_MS, ROUTE_SWITCH_MIN_IMPROVEMENT, ROUTE_SWITCH_WINS, SESSION_PING_INTERVAL_MS, silentLogger } from './config.ts'
 import type { MeshLogger } from './config.ts'
 import type { PairingService } from './pairing.ts'
 import {
   assertSupportedPairingScope,
   computeSas,
   insecureRelayEndpointUrls,
+  parseAdvertisedEndpoints,
   PairingError,
   parsePairingLink,
 } from './pairing.ts'
@@ -79,7 +80,7 @@ export interface BrokerTransportFactories {
 
 /** Authentication input for a controller-side connection. */
 export type ControllerAuth =
-  | { readonly kind: 'paired' }
+  | { readonly kind: 'paired'; readonly probe?: boolean }
   | {
     readonly kind: 'pair-token'
     readonly token: string
@@ -145,6 +146,29 @@ export interface BrokerOptions {
    * {@link PAIRING_APPROVAL_TIMEOUT_MS}; tests override it to stay fast.
    */
   readonly pairingApprovalTimeoutMs?: number
+  /**
+   * How often the controller re-measures every cached route and possibly
+   * switches to a faster one. Defaults to {@link ROUTE_PROBE_INTERVAL_MS};
+   * `0` disables periodic probing.
+   */
+  readonly routeProbeIntervalMs?: number
+  /**
+   * Bound for dialing + authenticating + pinging one candidate route.
+   * Defaults to {@link ROUTE_PROBE_TIMEOUT_MS}; tests shorten it.
+   */
+  readonly routeProbeTimeoutMs?: number
+}
+
+/** Smoothed RTT and probe bookkeeping for one cached endpoint. */
+interface RouteHealth {
+  ewmaMs: number | undefined
+  samples: number
+  /** Consecutive probes where this route clearly beat the active one. */
+  wins: number
+  failures: number
+  /** Wall-clock ms before which a failed route is skipped again. */
+  nextProbeAt: number
+  lastProbedAt: number | undefined
 }
 
 interface DaemonRuntime {
@@ -196,6 +220,12 @@ interface DaemonRuntime {
   lastSeenAt: string | undefined
   /** Wall-clock ms of the last persisted `lastSeenAt` write for this daemon. */
   lastSeenPersistedAt: number
+  /** The cached endpoint whose transport currently backs {@link session}. */
+  activeEndpoint: PairingEndpoint | undefined
+  /** RTT history used by the periodic route probe, keyed by {@link endpointKey}. */
+  routeHealth: Map<string, RouteHealth>
+  /** Aborts an in-flight candidate dial for this device (disconnect/revoke/close). */
+  routeProbeAbort: AbortController | undefined
 }
 
 interface PortalRecord {
@@ -293,6 +323,8 @@ export class DeviceMeshBroker {
   private readonly heartbeatDeadAfter: number
   private readonly directHost: string
   private readonly pairingApprovalTimeoutMs: number
+  private readonly routeProbeIntervalMs: number
+  private readonly routeProbeTimeoutMs: number
   private readonly onInboundTransportCallback: ((transport: MeshTransport, source: 'direct' | 'relay') => void) | undefined
 
   private readonly daemons = new Map<string, DaemonRuntime>()
@@ -322,8 +354,14 @@ export class DeviceMeshBroker {
   private started = false
   private pingTimer: NodeJS.Timeout | undefined
   private pruneTimer: NodeJS.Timeout | undefined
+  private routeProbeTimer: NodeJS.Timeout | undefined
+  private routeProbeAbort: AbortController | undefined
+  private routeRetryTimer: NodeJS.Timeout | undefined
+  private routeRetryPending = false
   /** Reentrancy guard: a slow heartbeat tick must not overlap the next one. */
   private polling = false
+  /** Reentrancy guard: route probing may dial slow candidates and span ticks. */
+  private routingPolling = false
   /**
    * Devices whose terminal first-contact cleanup is still in flight. The
    * supervision sweep must not recreate a runtime (and dial) for a record that
@@ -357,6 +395,14 @@ export class DeviceMeshBroker {
       : HEARTBEAT_DEAD_AFTER
     this.directHost = options.directHost ?? '0.0.0.0'
     this.pairingApprovalTimeoutMs = options.pairingApprovalTimeoutMs ?? PAIRING_APPROVAL_TIMEOUT_MS
+    const routeInterval = options.routeProbeIntervalMs
+    this.routeProbeIntervalMs = typeof routeInterval === 'number' && Number.isFinite(routeInterval)
+      ? Math.max(0, Math.floor(routeInterval))
+      : ROUTE_PROBE_INTERVAL_MS
+    const routeTimeout = options.routeProbeTimeoutMs
+    this.routeProbeTimeoutMs = typeof routeTimeout === 'number' && Number.isFinite(routeTimeout)
+      ? Math.max(50, Math.floor(routeTimeout))
+      : ROUTE_PROBE_TIMEOUT_MS
     this.onInboundTransportCallback = options.onInboundTransport
   }
 
@@ -405,6 +451,17 @@ export class DeviceMeshBroker {
       })
     }, this.sessionPingIntervalMs)
     this.pingTimer.unref?.()
+    if (this.routeProbeIntervalMs > 0) {
+      this.routeProbeAbort = new AbortController()
+      this.routeProbeTimer = setInterval(() => {
+        const signal = this.routeProbeAbort?.signal
+        if (signal === undefined || signal.aborted) return
+        void this.probeRoutes(signal).catch((error: unknown) => {
+          this.logger.warn(`device-mesh: route probe failed: ${errorMessage(error)}`)
+        })
+      }, this.routeProbeIntervalMs)
+      this.routeProbeTimer.unref?.()
+    }
     this.pruneTimer = setInterval(() => {
       this.pairing.pruneExpired()
       this.prunePortalIdle()
@@ -421,8 +478,15 @@ export class DeviceMeshBroker {
     if (!this.started) return
     this.started = false
     if (this.pingTimer !== undefined) clearInterval(this.pingTimer)
+    if (this.routeProbeTimer !== undefined) clearInterval(this.routeProbeTimer)
+    if (this.routeRetryTimer !== undefined) clearTimeout(this.routeRetryTimer)
     if (this.pruneTimer !== undefined) clearInterval(this.pruneTimer)
     this.pingTimer = undefined
+    this.routeProbeTimer = undefined
+    this.routeRetryTimer = undefined
+    this.routeRetryPending = false
+    this.routeProbeAbort?.abort()
+    this.routeProbeAbort = undefined
     this.pruneTimer = undefined
     this.pairing.stop()
     for (const deviceId of [...this.portals.keys()]) {
@@ -660,6 +724,13 @@ export class DeviceMeshBroker {
         switch (method) {
           case 'info':
             return this.info()
+          case 'routes.list':
+            // A paired controller may ask where this daemon is currently
+            // reachable so a pairing ticket that only contained relay (direct
+            // was disabled/unreachable at pairing time) can discover newly
+            // enabled LAN/Tailscale listeners without requiring re-pairing.
+            ensureControl(peer)
+            return { endpoints: this.currentEndpoints() }
           case 'workspaces.list': {
             const refresh = isRecord(params) && params.refresh === true
             return filterWorkspaces(peer, await this.workspaces.list({ refresh }))
@@ -743,8 +814,15 @@ export class DeviceMeshBroker {
     }
   }
 
-  /** Record that an inbound controller session became usable. */
-  noteInboundOpened(controllerDeviceId: string, session: MeshSession): void {
+  /**
+   * Record that an inbound controller session became usable.
+   *
+   * @param quiet - the peer is only RTT-probing this carrier. The session still
+   * occupies its inbound slot and counts toward the per-controller cap, but it
+   * must not rewrite `lastSeenAt`, append session audit entries, or trigger
+   * state-change notifications every probe round.
+   */
+  noteInboundOpened(controllerDeviceId: string, session: MeshSession, quiet = false): void {
     const existing = this.inbound.get(controllerDeviceId)
     if ((existing?.size ?? 0) >= MAX_INBOUND_SESSIONS_PER_CONTROLLER) {
       this.logger.warn(
@@ -764,22 +842,26 @@ export class DeviceMeshBroker {
     const sessions = existing ?? new Set<MeshSession>()
     sessions.add(session)
     this.inbound.set(controllerDeviceId, sessions)
-    void this.store.patchPeer('controllers', controllerDeviceId, {
-      lastSeenAt: nowIso(this.now),
-    }).catch(() => {})
-    void this.store.appendAudit({ action: 'session.opened', peer: controllerDeviceId, detail: 'inbound' })
-    this.changed()
+    if (!quiet) {
+      void this.store.patchPeer('controllers', controllerDeviceId, {
+        lastSeenAt: nowIso(this.now),
+      }).catch(() => {})
+      void this.store.appendAudit({ action: 'session.opened', peer: controllerDeviceId, detail: 'inbound' })
+      this.changed()
+    }
   }
 
   /** Record that an inbound controller session ended. */
-  noteInboundClosed(controllerDeviceId: string, session: MeshSession, detail = 'inbound'): void {
+  noteInboundClosed(controllerDeviceId: string, session: MeshSession, detail = 'inbound', quiet = false): void {
     const sessions = this.inbound.get(controllerDeviceId)
     if (sessions !== undefined) {
       sessions.delete(session)
       if (sessions.size === 0) this.inbound.delete(controllerDeviceId)
     }
-    void this.store.appendAudit({ action: 'session.closed', peer: controllerDeviceId, detail })
-    this.changed()
+    if (!quiet) {
+      void this.store.appendAudit({ action: 'session.closed', peer: controllerDeviceId, detail })
+      this.changed()
+    }
   }
 
   /**
@@ -1227,6 +1309,8 @@ export class DeviceMeshBroker {
           session.close()
           return
         }
+        runtime.activeEndpoint = endpoint
+        this.scheduleRouteProbe(ROUTE_INITIAL_PROBE_MS)
         void this.store.patchPeer('daemons', record.deviceId, {
           lastSeenAt: nowIso(this.now),
           endpoints: [endpoint, ...ticket.eps.filter(item => item !== endpoint)],
@@ -1397,6 +1481,8 @@ export class DeviceMeshBroker {
           session.close()
           throw new MeshRpcError('mesh/internal', 'connection attempt was cancelled')
         }
+        runtime.activeEndpoint = endpoint
+        this.scheduleRouteProbe(ROUTE_INITIAL_PROBE_MS)
         const nowStamp = nowIso(this.now)
         runtime.lastSeenAt = nowStamp
         runtime.lastSeenPersistedAt = this.now()
@@ -1487,6 +1573,9 @@ export class DeviceMeshBroker {
     void session.closed.then(() => {
       if (runtime.session !== session) return
       runtime.session = undefined
+      runtime.activeEndpoint = undefined
+      runtime.routeProbeAbort?.abort()
+      for (const health of runtime.routeHealth.values()) health.wins = 0
       const pendingDetail = runtime.pendingCloseDetail
       runtime.pendingCloseDetail = undefined
       const wasPending = runtime.pairingSession === session
@@ -1577,6 +1666,7 @@ export class DeviceMeshBroker {
           runtime.pairingRollback = undefined
           runtime.status = 'online'
           runtime.detail = undefined
+          this.scheduleRouteProbe(ROUTE_INITIAL_PROBE_MS)
           void this.store.patchPeer('daemons', peer.deviceId, { lastSeenAt: nowIso(this.now) }).catch(() => {})
           await this.store.appendAudit({ action: 'session.opened', peer: peer.deviceId, detail: 'pair-approved' })
           this.changed()
@@ -1724,6 +1814,529 @@ export class DeviceMeshBroker {
       this.polling = false
     }
     this.changed()
+  }
+
+  // -------------------------------------------------------------------------
+  // Controller role: periodic route RTT probing
+  // -------------------------------------------------------------------------
+
+  /**
+   * Compare the active carrier with every other cached route.
+   *
+   * A candidate is measured over a short-lived second authenticated session so
+   * the RTT covers the real data path (including relay hops), not just a TCP or
+   * WebSocket handshake. Probes never disturb the live session: failures only
+   * update that endpoint's backoff, and a switch happens solely after the
+   * candidate is confirmed faster by {@link routeClearlyFaster} for
+   * {@link ROUTE_SWITCH_WINS} consecutive rounds, or after the active route
+   * fails {@link ROUTE_ACTIVE_FAILURE_THRESHOLD} consecutive probes. Switching
+   * waits while remote-control traffic is active so portal streams stay intact.
+   */
+  private async probeRoutes(signal: AbortSignal): Promise<void> {
+    if (this.routingPolling || !this.started || this.offline) return
+    this.routingPolling = true
+    try {
+      for (const peer of this.store.getPeers().daemons) {
+        if (signal.aborted || !this.started) break
+        const runtime = this.daemons.get(peer.deviceId)
+        if (runtime === undefined) continue
+        const session = runtime.session
+        if (session === undefined || !session.open || runtime.status !== 'online') continue
+        if (runtime.manualDisconnect || runtime.pairingTerminal || runtime.connecting !== undefined) continue
+        if (runtime.activeEndpoint === undefined) continue
+        let endpoints = peer.endpoints ?? []
+        endpoints = await this.refreshAdvertisedEndpoints(runtime, peer, session, signal) ?? endpoints
+        if (signal.aborted || !this.started) break
+        if (runtime.session !== session || !session.open || runtime.status !== 'online') continue
+        try {
+          await this.probeDeviceRoutes(runtime, peer, endpoints, signal)
+        } catch (error) {
+          this.logger.debug(`device-mesh: route probe for ${peer.deviceId} failed: ${errorMessage(error)}`)
+        }
+      }
+    } finally {
+      this.routingPolling = false
+      if (this.routeRetryPending && this.routeRetryTimer === undefined && this.started && !this.offline) {
+        // A retry timer that fired while this pass was still probing another
+        // device only left its request pending; run it right after this pass.
+        this.routeRetryTimer = setTimeout(() => {
+          this.routeRetryTimer = undefined
+          this.runScheduledRouteProbe()
+        }, 0)
+        this.routeRetryTimer.unref?.()
+      }
+    }
+  }
+
+  /**
+   * Ask the paired daemon where it is reachable right now and merge the answer
+   * into the cached endpoint list. Older daemons do not implement
+   * `routes.list`; their cached ticket endpoints remain authoritative.
+   */
+  private async refreshAdvertisedEndpoints(
+    runtime: DaemonRuntime,
+    peer: PeerRecord,
+    session: MeshSession,
+    signal: AbortSignal,
+  ): Promise<PairingEndpoint[] | undefined> {
+    const activeEndpoint = runtime.activeEndpoint
+    if (activeEndpoint === undefined) return undefined
+    let raw: unknown
+    try {
+      raw = await session.rpc<unknown>('routes.list', undefined, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(ROUTE_DISCOVERY_TIMEOUT_MS)]),
+      })
+    } catch {
+      // Old daemon (`mesh/not-found`) or a temporarily busy session: keep the
+      // last cached endpoints and try again on the next probe pass.
+      return undefined
+    }
+    if (!isRecord(raw)) return undefined
+    let advertised: PairingEndpoint[]
+    try {
+      advertised = parseAdvertisedEndpoints(raw.endpoints)
+    } catch {
+      return undefined
+    }
+    const current = peer.endpoints ?? []
+    // A newly advertised plaintext relay must not silently bypass the pairing
+    // warning. A relay URL already accepted in the ticket may stay; new ones
+    // need wss/loopback (insecureRelayEndpointUrls decides).
+    const insecure = new Set(insecureRelayEndpointUrls(advertised))
+    const accepted = advertised.filter(endpoint => !(endpoint.k === 'relay'
+      && insecure.has(endpoint.url)
+      && !current.some(item => item.k === 'relay' && item.url === endpoint.url)))
+    if (accepted.length === 0) return undefined
+    const merged: PairingEndpoint[] = []
+    const seen = new Set<string>()
+    const add = (endpoint: PairingEndpoint): void => {
+      const key = endpointKey(endpoint)
+      if (seen.has(key)) return
+      seen.add(key)
+      merged.push(endpoint)
+    }
+    add(activeEndpoint)
+    for (const endpoint of accepted) add(endpoint)
+    const before = current.map(endpointKey).join('\n')
+    const after = merged.map(endpointKey).join('\n')
+    if (before !== after) {
+      void this.store.patchPeer('daemons', peer.deviceId, { endpoints: merged }).catch(() => {})
+      this.logger.info(
+        `device-mesh: refreshed advertised routes for ${peer.deviceId} (${String(merged.length)} routes)`,
+      )
+      // Newly advertised direct routes need two winning rounds; re-check soon
+      // so a reachable faster path is adopted in the next second, not 30 s.
+      this.scheduleRouteProbe(ROUTE_INITIAL_PROBE_MS)
+    }
+    return merged
+  }
+
+  private async probeDeviceRoutes(
+    runtime: DaemonRuntime,
+    peer: PeerRecord,
+    endpoints: readonly PairingEndpoint[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    // A per-device abort lets disconnect/revoke/close cancel a candidate dial
+    // promptly instead of letting it sit until the probe timeout.
+    const controller = new AbortController()
+    const abort = (): void => { controller.abort() }
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', abort, { once: true })
+    runtime.routeProbeAbort?.abort()
+    runtime.routeProbeAbort = controller
+    try {
+      await this.probeDeviceRoutesInner(runtime, peer, endpoints, controller.signal)
+    } finally {
+      signal.removeEventListener('abort', abort)
+      if (runtime.routeProbeAbort === controller) runtime.routeProbeAbort = undefined
+    }
+  }
+
+  private async probeDeviceRoutesInner(
+    runtime: DaemonRuntime,
+    peer: PeerRecord,
+    endpoints: readonly PairingEndpoint[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const session = runtime.session
+    const activeEndpoint = runtime.activeEndpoint
+    if (session === undefined || activeEndpoint === undefined) return
+    const expectedEpoch = runtime.epoch
+    const activeKey = endpointKey(activeEndpoint)
+    const activeHealth = this.routeHealthFor(runtime, activeEndpoint)
+    const activeRtt = await measureSessionRtt(session, this.routeProbeTimeoutMs)
+    const activeOk = activeRtt !== undefined && session.open
+    const nowMs = this.now()
+    if (activeOk) this.recordRouteSuccess(activeHealth, activeRtt, nowMs)
+    // An active-route miss is only a suspicion; do not apply candidate backoff
+    // to it, and let consecutive misses decide whether to force a failover.
+    else this.recordRouteFailure(activeHealth, nowMs, false)
+
+    const isCurrent = (): boolean =>
+      !signal.aborted
+      && runtime.session === session
+      && session.open
+      && runtime.epoch === expectedEpoch
+      && runtime.status === 'online'
+      && !runtime.manualDisconnect
+
+    let best: { readonly endpoint: PairingEndpoint; readonly session: MeshSession; readonly rttMs: number } | undefined
+    let bestHealth: RouteHealth | undefined
+    for (const endpoint of endpoints) {
+      const key = endpointKey(endpoint)
+      if (key === activeKey) continue
+      // Relay v1 replaces an existing client socket for the same serverId (it
+      // has no multi-client support). Dialing a v1 candidate would kick other
+      // controllers off the daemon every probe round, so only v2 relays may be
+      // probed as alternatives.
+      if (endpoint.k === 'relay' && endpoint.v !== 2) continue
+      if (!isCurrent()) break
+      const health = this.routeHealthFor(runtime, endpoint)
+      // A failed endpoint waits out its backoff, unless the active route is in
+      // trouble: then every cached fallback is worth trying immediately.
+      if (activeOk && health.nextProbeAt > this.now()) continue
+      const candidate = await this.probeEndpoint(peer, endpoint, signal)
+      if (!isCurrent()) {
+        candidate?.session.close()
+        break
+      }
+      if (candidate === undefined) {
+        this.recordRouteFailure(health, this.now())
+        continue
+      }
+      this.recordRouteSuccess(health, candidate.rttMs, this.now())
+      if (best === undefined || (health.ewmaMs ?? Infinity) < (bestHealth?.ewmaMs ?? Infinity)) {
+        best?.session.close()
+        best = { ...candidate, endpoint }
+        bestHealth = health
+      } else {
+        candidate.session.close()
+      }
+    }
+
+    let adopted = false
+    try {
+      if (!isCurrent() || best === undefined || bestHealth === undefined || !best.session.open) {
+        this.resetRouteWins(runtime)
+        if (isCurrent() && !activeOk && activeHealth.failures < ROUTE_ACTIVE_FAILURE_THRESHOLD) {
+          this.scheduleRouteRetry()
+        }
+        return
+      }
+      const candidateMs = bestHealth.ewmaMs
+      if (candidateMs === undefined) return
+      const activeSamples = activeOk ? activeHealth.ewmaMs : undefined
+      if (activeSamples !== undefined) {
+        if (this.portalHasActiveTraffic(peer.deviceId)) {
+          // Closing the old session would abort in-flight portal HTTP streams
+          // and WebSockets. Keep the healthy carrier while remote control is
+          // active; a later probe round switches once it is idle again.
+          this.logger.debug(`device-mesh: deferring route switch for ${peer.deviceId}: remote control is active`)
+          this.resetRouteWins(runtime)
+          return
+        }
+        // Compare both the smoothed history and this round's fresh samples.
+        // The fresh check makes an abrupt reversal (the old route recovers
+        // while the candidate regresses) win immediately instead of waiting
+        // for an EWMA built from the previous network conditions to decay.
+        if (activeRtt === undefined
+          || !routeClearlyFaster(candidateMs, activeSamples)
+          || !routeClearlyFaster(best.rttMs, activeRtt)) {
+          this.resetRouteWins(runtime)
+          return
+        }
+        const bestKey = endpointKey(best.endpoint)
+        for (const [key, health] of runtime.routeHealth) {
+          if (key !== bestKey) health.wins = 0
+        }
+        bestHealth.wins += 1
+        if (bestHealth.wins < ROUTE_SWITCH_WINS) return
+      } else if (activeHealth.failures < ROUTE_ACTIVE_FAILURE_THRESHOLD) {
+        // One timeout can be transient congestion or packet loss. Re-check
+        // quickly instead of moving a healthy session to a slower route.
+        this.resetRouteWins(runtime)
+        this.scheduleRouteRetry()
+        return
+      }
+      const switched = await this.switchRoute(
+        runtime,
+        peer,
+        best.endpoint,
+        best.session,
+        endpoints,
+        signal,
+        session,
+        expectedEpoch,
+        activeOk,
+      )
+      if (!switched) {
+        this.resetRouteWins(runtime)
+        return
+      }
+      adopted = true
+      // The route we just left failed its way out. Give it a clean probe
+      // history so recovery is noticed on the next regular round rather than
+      // after an exponential candidate backoff.
+      const previousActive = runtime.routeHealth.get(activeKey)
+      if (previousActive !== undefined) {
+        previousActive.failures = 0
+        previousActive.nextProbeAt = 0
+      }
+      this.resetRouteWins(runtime)
+      this.logger.info(
+        `device-mesh: switched ${peer.deviceId} to ${best.endpoint.k} after RTT probe `
+          + `(${formatRtt(candidateMs)} ms vs `
+          + `${activeSamples === undefined ? 'active probe failed' : `${formatRtt(activeSamples)} ms`})`,
+      )
+    } finally {
+      if (!adopted) best?.session.close()
+    }
+  }
+
+  /**
+   * Dial + authenticate one route. `probe` sessions are marked so the daemon
+   * keeps them quiet and short-lived; a session that will carry user traffic
+   * must always be opened with `probe = false`.
+   */
+  private async connectEndpoint(
+    peer: PeerRecord,
+    endpoint: PairingEndpoint,
+    signal: AbortSignal,
+    probe: boolean,
+  ): Promise<MeshSession | undefined> {
+    const connector = this.connector
+    if (connector === undefined) return undefined
+    const timeout = new AbortController()
+    const timer = setTimeout(() => { timeout.abort() }, this.routeProbeTimeoutMs)
+    timer.unref?.()
+    const attemptSignal = AbortSignal.any([signal, timeout.signal])
+    let transport: MeshTransport | undefined
+    let session: MeshSession | undefined
+    const abortAttempt = (): void => {
+      session?.close()
+      transport?.close(4001, probe ? 'route probe aborted' : 'route switch aborted')
+    }
+    attemptSignal.addEventListener('abort', abortAttempt, { once: true })
+    try {
+      transport = await this.dialEndpoint(endpoint, attemptSignal)
+      if (attemptSignal.aborted) throw new MeshRpcError('mesh/internal', 'route dial aborted')
+      const remote: DeviceDescriptor = {
+        deviceId: peer.deviceId,
+        name: peer.name,
+        platform: peer.platform,
+        signPk: peer.signPk,
+        dhPk: peer.dhPk,
+      }
+      const connected = await connector.connect({
+        transport,
+        remote,
+        auth: probe ? { kind: 'paired', probe: true } : { kind: 'paired' },
+        signal: attemptSignal,
+      })
+      session = connected.session
+      if (attemptSignal.aborted) throw new MeshRpcError('mesh/internal', 'route dial aborted')
+      // Success: the attempt is over, so its timeout must not close a session
+      // that is about to be used.
+      attemptSignal.removeEventListener('abort', abortAttempt)
+      return session
+    } catch (error) {
+      session?.close()
+      transport?.close(4001, probe ? 'route probe failed' : 'route switch failed')
+      this.logger.debug(
+        `device-mesh: ${probe ? 'route probe' : 'route switch'} via ${endpoint.k} failed: ${errorMessage(error)}`,
+      )
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      attemptSignal.removeEventListener('abort', abortAttempt)
+    }
+  }
+
+  /**
+   * Ping a freshly authenticated candidate. The returned session is still open
+   * for the winner decision, but is never adopted as the main session: its
+   * `probe` auth marker is permanent on the daemon side.
+   */
+  private async probeEndpoint(
+    peer: PeerRecord,
+    endpoint: PairingEndpoint,
+    signal: AbortSignal,
+  ): Promise<{ readonly session: MeshSession; readonly rttMs: number } | undefined> {
+    const startedAt = performance.now()
+    const session = await this.connectEndpoint(peer, endpoint, signal, true)
+    if (session === undefined) return undefined
+    if (signal.aborted) {
+      session.close()
+      return undefined
+    }
+    const abortPing = (): void => { session.close() }
+    signal.addEventListener('abort', abortPing, { once: true })
+    let rttMs: number | undefined
+    try {
+      const remaining = Math.max(1, this.routeProbeTimeoutMs - (performance.now() - startedAt))
+      rttMs = await measureSessionRtt(session, Math.min(this.routeProbeTimeoutMs, remaining))
+    } finally {
+      signal.removeEventListener('abort', abortPing)
+    }
+    if (rttMs === undefined || !session.open) {
+      session.close()
+      this.logger.debug(`device-mesh: route probe via ${endpoint.k} failed: ping did not answer`)
+      return undefined
+    }
+    return { session, rttMs }
+  }
+
+  private async switchRoute(
+    runtime: DaemonRuntime,
+    peer: PeerRecord,
+    endpoint: PairingEndpoint,
+    probeSession: MeshSession,
+    endpoints: readonly PairingEndpoint[],
+    signal: AbortSignal,
+    activeSession: MeshSession,
+    expectedEpoch: number,
+    deferForPortal: boolean,
+  ): Promise<boolean> {
+    if (!probeSession.open) return false
+    // A probe session is quiet on the daemon for its whole lifetime. Close it
+    // and open a normal authenticated session before taking over user traffic.
+    probeSession.close()
+    const session = await this.connectEndpoint(peer, endpoint, signal, false)
+    if (session === undefined) return false
+    const stillCurrent = !signal.aborted
+      && runtime.session === activeSession
+      && activeSession.open
+      && runtime.epoch === expectedEpoch
+      && runtime.status === 'online'
+      && !runtime.manualDisconnect
+    if (!stillCurrent) {
+      session.close()
+      return false
+    }
+    // Remote control may have started while the normal session was dialing.
+    // For a latency-driven switch keep the healthy old session; a forced
+    // failover (deferForPortal = false) proceeds because the old route failed.
+    if (deferForPortal && this.portalHasActiveTraffic(peer.deviceId)) {
+      session.close()
+      this.logger.debug(`device-mesh: deferring route switch for ${peer.deviceId}: remote control became active`)
+      return false
+    }
+    if (!this.adoptSession(runtime, peer, session, runtime.epoch)) {
+      session.close()
+      return false
+    }
+    runtime.activeEndpoint = endpoint
+    const nowMs = this.now()
+    const stamp = new Date(nowMs).toISOString()
+    runtime.lastSeenAt = stamp
+    runtime.lastSeenPersistedAt = nowMs
+    const ordered = [endpoint, ...endpoints.filter(item => endpointKey(item) !== endpointKey(endpoint))]
+    void this.store.patchPeer('daemons', peer.deviceId, { lastSeenAt: stamp, endpoints: ordered }).catch(() => {})
+    void this.store.appendAudit({
+      action: 'session.switched',
+      peer: peer.deviceId,
+      detail: endpoint.k,
+    }).catch(() => {})
+    this.changed()
+    return true
+  }
+
+  private routeHealthFor(runtime: DaemonRuntime, endpoint: PairingEndpoint): RouteHealth {
+    const key = endpointKey(endpoint)
+    let health = runtime.routeHealth.get(key)
+    if (health === undefined) {
+      health = {
+        ewmaMs: undefined,
+        samples: 0,
+        wins: 0,
+        failures: 0,
+        nextProbeAt: 0,
+        lastProbedAt: undefined,
+      }
+      runtime.routeHealth.set(key, health)
+    }
+    return health
+  }
+
+  private recordRouteSuccess(health: RouteHealth, rttMs: number, nowMs: number): void {
+    health.ewmaMs = health.ewmaMs === undefined
+      ? rttMs
+      : health.ewmaMs * (1 - ROUTE_RTT_EWMA_ALPHA) + rttMs * ROUTE_RTT_EWMA_ALPHA
+    health.samples += 1
+    health.failures = 0
+    health.nextProbeAt = 0
+    health.lastProbedAt = nowMs
+  }
+
+  private recordRouteFailure(health: RouteHealth, nowMs: number, useBackoff = true): void {
+    health.ewmaMs = undefined
+    health.wins = 0
+    health.failures += 1
+    health.lastProbedAt = nowMs
+    if (!useBackoff) {
+      health.nextProbeAt = 0
+      return
+    }
+    const base = this.routeProbeIntervalMs > 0 ? this.routeProbeIntervalMs : ROUTE_PROBE_INTERVAL_MS
+    const backoff = base * 2 ** Math.min(health.failures - 1, 10)
+    health.nextProbeAt = nowMs + Math.min(ROUTE_PROBE_FAILURE_MAX_MS, backoff)
+  }
+
+  private resetRouteWins(runtime: DaemonRuntime): void {
+    for (const health of runtime.routeHealth.values()) health.wins = 0
+  }
+
+  /** Run a probe pass after `delayMs` (coalesced with any already-pending pass). */
+  private scheduleRouteProbe(delayMs: number): void {
+    if (!this.started || this.offline || this.routeProbeIntervalMs <= 0) return
+    this.routeRetryPending = true
+    if (this.routeRetryTimer !== undefined) return
+    const delay = Math.max(10, Math.floor(delayMs))
+    this.routeRetryTimer = setTimeout(() => {
+      this.routeRetryTimer = undefined
+      this.runScheduledRouteProbe()
+    }, delay)
+    this.routeRetryTimer.unref?.()
+  }
+
+  /** Re-run the probe soon, so a single active-route timeout is resolved quickly. */
+  private scheduleRouteRetry(): void {
+    const regular = this.routeProbeIntervalMs > 0 ? this.routeProbeIntervalMs : ROUTE_ACTIVE_RETRY_MS
+    this.scheduleRouteProbe(Math.min(ROUTE_ACTIVE_RETRY_MS, regular))
+  }
+
+  private runScheduledRouteProbe(): void {
+    if (!this.routeRetryPending) return
+    if (!this.started || this.offline) {
+      this.routeRetryPending = false
+      return
+    }
+    const signal = this.routeProbeAbort?.signal
+    if (signal === undefined || signal.aborted) {
+      this.routeRetryPending = false
+      return
+    }
+    // Another device's probe pass is still running. Leave the request pending;
+    // probeRoutes() re-arms it from its finally block when that pass ends.
+    if (this.routingPolling) return
+    this.routeRetryPending = false
+    void this.probeRoutes(signal).catch((error: unknown) => {
+      this.logger.warn(`device-mesh: route probe retry failed: ${errorMessage(error)}`)
+    })
+  }
+
+  /** Any open portal HTTP stream or WebSocket would be cut by closing the old session. */
+  private portalHasActiveTraffic(deviceId: string): boolean {
+    const portal = this.portals.get(deviceId)
+    if (portal === undefined) return false
+    try {
+      const status = portal.controller.status()
+      return status.activeStreams > 0 || status.websockets > 0
+    } catch {
+      // Status should not throw; if it does, prefer not interrupting the user.
+      return true
+    }
   }
 
   /**
@@ -2177,6 +2790,16 @@ export class DeviceMeshBroker {
         detail: runtime.detail ?? null,
         reconnectAttempt: runtime.reconnectAttempt,
         heartbeatFailures: runtime.heartbeatFailures,
+        activeRoute: runtime.activeEndpoint === undefined || runtime.session?.open !== true
+          ? null
+          : { kind: runtime.activeEndpoint.k, endpoint: publicEndpoint(runtime.activeEndpoint.url) },
+        routes: [...runtime.routeHealth.entries()].map(([key, health]) => ({
+          route: publicRouteKey(key),
+          ewmaMs: health.ewmaMs ?? null,
+          samples: health.samples,
+          wins: health.wins,
+          failures: health.failures,
+        })),
         // Only the close code: a reason string comes from the peer (or the
         // relay) and must never carry routing secrets into a bug report.
         lastClose: runtime.lastTransportClose === undefined
@@ -2259,6 +2882,7 @@ export class DeviceMeshBroker {
     runtime.epoch += 1
     runtime.attemptAbort?.abort()
     runtime.attemptAbort = undefined
+    runtime.routeProbeAbort?.abort()
     runtime.pairingSession = undefined
     runtime.pairingRollback = undefined
     runtime.pairingTerminal = false
@@ -2440,6 +3064,9 @@ export class DeviceMeshBroker {
       heartbeatFailures: 0,
       lastSeenAt: undefined,
       lastSeenPersistedAt: 0,
+      activeEndpoint: undefined,
+      routeHealth: new Map(),
+      routeProbeAbort: undefined,
     }
     this.daemons.set(deviceId, created)
     return created
@@ -2479,6 +3106,10 @@ export class DeviceMeshBroker {
     // Show the SAS while the daemon user is being asked to approve this
     // controller, so both humans can compare the same six digits (M-2).
     const connectingSas = status === 'connecting' ? runtime?.session?.sas : undefined
+    const activeEndpoint = status === 'online' ? runtime?.activeEndpoint : undefined
+    const activeHealth = activeEndpoint === undefined
+      ? undefined
+      : runtime?.routeHealth.get(endpointKey(activeEndpoint))
     const view: MeshDeviceView = {
       deviceId: peer.deviceId,
       name: peer.name,
@@ -2500,6 +3131,17 @@ export class DeviceMeshBroker {
         ? { remoteWorkspacesAt: runtime.remoteWorkspacesAt }
         : {}),
       ...(runtime?.remoteWorkspaces?.truncated === true ? { remoteWorkspacesTruncated: true } : {}),
+      ...(activeEndpoint !== undefined
+        ? {
+          route: {
+            kind: activeEndpoint.k,
+            endpoint: publicEndpoint(activeEndpoint.url),
+            ...(activeHealth?.ewmaMs !== undefined
+              ? { rttMs: Math.round(activeHealth.ewmaMs * 10) / 10 }
+              : {}),
+          },
+        }
+        : {}),
     }
     return view
   }
@@ -2534,6 +3176,53 @@ export class DeviceMeshBroker {
   }
 }
 
+/** Stable in-memory key for one cached endpoint (the relay `sid` stays out of it). */
+function endpointKey(endpoint: PairingEndpoint): string {
+  return `${endpoint.k}\u0000${endpoint.url}`
+}
+
+/** Scheme + authority + path only: never expose query tokens or fragments in state/diagnostics. */
+function publicEndpoint(url: string): string {
+  try {
+    const parsed = new URL(url)
+    parsed.username = ''
+    parsed.password = ''
+    parsed.search = ''
+    parsed.hash = ''
+    return parsed.toString()
+  } catch {
+    return ''
+  }
+}
+
+function publicRouteKey(key: string): string {
+  const separator = key.indexOf('\u0000')
+  if (separator < 0) return key
+  return `${key.slice(0, separator)} ${publicEndpoint(key.slice(separator + 1))}`
+}
+
+function formatRtt(ms: number): string {
+  return ms < 10 ? ms.toFixed(1) : String(Math.round(ms))
+}
+
+/** RTT of one application ping, or `undefined` when it did not answer in time. */
+async function measureSessionRtt(session: MeshSession, timeoutMs: number): Promise<number | undefined> {
+  const startedAt = performance.now()
+  try {
+    await session.ping(Math.max(1, Math.floor(timeoutMs)))
+    return Math.max(0, performance.now() - startedAt)
+  } catch {
+    return undefined
+  }
+}
+
+/** Hysteresis: a noticeably lower RTT for two consecutive rounds, not jitter. */
+function routeClearlyFaster(candidateMs: number, activeMs: number): boolean {
+  const saving = activeMs - candidateMs
+  return saving >= ROUTE_SWITCH_MIN_DELTA_MS
+    && candidateMs <= activeMs * (1 - ROUTE_SWITCH_MIN_IMPROVEMENT)
+}
+
 /** Default grant persisted for a newly paired controller. */
 export function defaultControlScope(): PairingScope {
   return { kind: 'control', workspaces: 'all', expiresAt: null }
@@ -2557,6 +3246,7 @@ function mergeDeviceViews(daemon: MeshDeviceView, controller: MeshDeviceView): M
     ...(daemon.remoteWorkspaces !== undefined ? { remoteWorkspaces: daemon.remoteWorkspaces } : {}),
     ...(daemon.remoteWorkspacesAt !== undefined ? { remoteWorkspacesAt: daemon.remoteWorkspacesAt } : {}),
     ...(daemon.remoteWorkspacesTruncated === true ? { remoteWorkspacesTruncated: true } : {}),
+    ...(daemon.route !== undefined ? { route: daemon.route } : {}),
   }
 }
 

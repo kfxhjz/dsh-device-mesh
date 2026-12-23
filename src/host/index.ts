@@ -148,7 +148,10 @@ function createControllerConnector(
           daemonId: options.remote.deviceId,
           token: options.auth.token,
         }
-        : { kind: 'paired' as const }
+        : {
+          kind: 'paired' as const,
+          ...(options.auth.probe === true ? { probe: true } : {}),
+        }
       const session = await connectMeshChannel({
         transport: options.transport,
         identity,
@@ -221,6 +224,7 @@ export async function acceptInboundTransport(options: {
 }): Promise<void> {
   const { transport, store, broker, logger, releaseSlot } = options
   const identity = store.getIdentity()
+  let probeSession = false
   logger.debug(`device-mesh: inbound ${transport.kind} transport from ${transport.remoteLabel}; starting channel`)
   // The session layer reports a lost transport as a bare `session.closed`; keep
   // the carrier code so the audit trail explains *why* a controller dropped.
@@ -250,6 +254,7 @@ export async function acceptInboundTransport(options: {
               throw new MeshRpcError('mesh/unauthorized', 'unknown, revoked or expired controller')
             }
             authenticatedController.deviceId = controller.deviceId
+            probeSession = context.client.auth.probe === true
             return { kind: 'paired', peer }
           }
           const outcome = await broker.beginPairToken(
@@ -282,12 +287,21 @@ export async function acceptInboundTransport(options: {
   }
   // Synchronous handoff from in-flight reservation to tracked inbound session.
   releaseSlot()
-  broker.noteInboundOpened(deviceId, session)
+  broker.noteInboundOpened(deviceId, session, probeSession)
   void session.closed.then(() => {
     const code = transportClose.current?.code
-    broker.noteInboundClosed(deviceId, session, code === undefined ? 'inbound' : `inbound:${String(code)}`)
+    broker.noteInboundClosed(
+      deviceId,
+      session,
+      code === undefined ? 'inbound' : `inbound:${String(code)}`,
+      probeSession,
+    )
   })
-  logger.info(`device-mesh: inbound ${transport.kind} session established with ${deviceId}`)
+  if (probeSession) {
+    logger.debug(`device-mesh: inbound ${transport.kind} probe session established with ${deviceId}`)
+  } else {
+    logger.info(`device-mesh: inbound ${transport.kind} session established with ${deviceId}`)
+  }
 }
 
 /** Transport factories backed by `src/host/transport/**`. */

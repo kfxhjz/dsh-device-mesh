@@ -56,6 +56,9 @@ const MAX_TICKET_BYTES = 8 * 1024
 /** Maximum endpoint URL length accepted from a ticket (defensive bound). */
 const MAX_ENDPOINT_URL_LENGTH = 512
 
+/** Bound on endpoints returned by a daemon's `routes.list` answer. */
+const MAX_ADVERTISED_ENDPOINTS = 32
+
 /** Maximum relay `serverId` length accepted from a ticket. */
 const MAX_RELAY_SERVER_ID_LENGTH = 256
 
@@ -247,6 +250,20 @@ function parseEndpoint(value: unknown): PairingEndpoint {
     return { k: 'relay', url, sid: value.sid, v: value.v }
   }
   throw invalid('pairing ticket endpoint kind is unknown')
+}
+
+/**
+ * Validate the endpoint list returned by a paired daemon's `routes.list` RPC.
+ * It is untrusted wire input just like a ticket's `eps`, so the same URL and
+ * relay-version checks apply; no signature is needed because this answer
+ * arrived inside the authenticated Mesh session.
+ */
+export function parseAdvertisedEndpoints(value: unknown): PairingEndpoint[] {
+  if (!Array.isArray(value)) throw invalid('advertised routes must be an array')
+  if (value.length > MAX_ADVERTISED_ENDPOINTS) {
+    throw invalid(`advertised routes must contain at most ${String(MAX_ADVERTISED_ENDPOINTS)} endpoints`)
+  }
+  return value.map(parseEndpoint)
 }
 
 function isKey32(value: unknown): value is string {

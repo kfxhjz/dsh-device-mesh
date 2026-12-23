@@ -114,6 +114,12 @@ export function normalizeDevice(value: unknown): MeshDeviceView {
   const statusDetail = optionalText(raw.statusDetail)
   const sas = optionalText(raw.sas)
   const remoteWorkspacesAt = optionalText(raw.remoteWorkspacesAt)
+  const rawRoute = isRecord(raw.route) ? raw.route : undefined
+  const routeKind = rawRoute?.kind === 'direct' || rawRoute?.kind === 'relay' ? rawRoute.kind : undefined
+  const routeEndpoint = rawRoute === undefined ? undefined : optionalText(rawRoute.endpoint)
+  const routeRtt = typeof rawRoute?.rttMs === 'number' && Number.isFinite(rawRoute.rttMs)
+    ? rawRoute.rttMs
+    : undefined
   const direction = raw.direction === 'daemon' ? 'daemon' : 'controller'
   return {
     deviceId: text(raw.deviceId),
@@ -136,6 +142,15 @@ export function normalizeDevice(value: unknown): MeshDeviceView {
     ...(remoteWorkspacesAt === undefined ? {} : { remoteWorkspacesAt }),
     ...(raw.remoteWorkspacesTruncated === true || remoteResult?.truncated === true
       ? { remoteWorkspacesTruncated: true }
+      : {}),
+    ...(routeKind !== undefined && routeEndpoint !== undefined
+      ? {
+        route: {
+          kind: routeKind,
+          endpoint: routeEndpoint,
+          ...(routeRtt === undefined ? {} : { rttMs: routeRtt }),
+        },
+      }
       : {}),
   }
 }
@@ -288,27 +303,51 @@ export function extractPairingLink(input: string): string | null {
   return `${PAIRING_URI_PREFIX}${payload}`
 }
 
+/**
+ * DSH can briefly answer `/api/device-mesh` with a non-JSON 404 while the Host
+ * plugin is still mounting or is being recomposed by HMR (for example right
+ * after a local install/restart). Retry that transient shape with backoff
+ * before surfacing it. A JSON error envelope is a live Host answer and must
+ * never be retried here.
+ */
+const LOCAL_API_RETRY_DELAYS_MS: readonly number[] = [100, 250, 500, 1_000]
+
+function waitForRetry(ms: number): Promise<void> {
+  return new Promise((resolve) => { setTimeout(resolve, ms) })
+}
+
 /** POST one endpoint and unwrap the `{ ok, value } | { ok, error }` envelope. */
 export async function callEndpoint<T>(endpoint: string, payload?: unknown): Promise<T> {
-  let response: Response
   const request: { endpoint: string; payload?: unknown } = { endpoint }
   if (payload !== undefined) request.payload = payload
-  try {
-    if (typeof fetch !== 'function') throw new Error('fetch is unavailable in this environment')
-    response = await fetch(LOCAL_API_PATH, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(request),
-    })
-  } catch (error) {
-    throw new MeshApiError('client/network', error instanceof Error ? error.message : String(error))
-  }
+  let response: Response | undefined
   let body: unknown
-  try {
-    body = await response.json()
-  } catch {
-    throw new MeshApiError(`http/${response.status}`, `Host API returned a non-JSON response (${response.status})`)
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      if (typeof fetch !== 'function') throw new Error('fetch is unavailable in this environment')
+      response = await fetch(LOCAL_API_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+    } catch (error) {
+      throw new MeshApiError('client/network', error instanceof Error ? error.message : String(error))
+    }
+    try {
+      body = await response.json()
+      break
+    } catch {
+      const retryDelay = response.status === 404 ? LOCAL_API_RETRY_DELAYS_MS[attempt] : undefined
+      if (retryDelay !== undefined) {
+        await waitForRetry(retryDelay)
+        continue
+      }
+      throw new MeshApiError(
+        `http/${response.status}`,
+        `Host API returned a non-JSON response (${response.status})`,
+      )
+    }
   }
   if (isRecord(body) && body.ok === true) return body.value as T
   if (isRecord(body) && body.ok === false) {
@@ -324,9 +363,11 @@ export interface MeshSnapshot {
   readonly loading: boolean
   readonly error: MeshApiError | null
   readonly updatedAt: number | null
+  /** Round-trip of the most recent successful local `state` request, in ms. */
+  readonly localLatencyMs: number | null
 }
 
-let snapshot: MeshSnapshot = { state: null, loading: false, error: null, updatedAt: null }
+let snapshot: MeshSnapshot = { state: null, loading: false, error: null, updatedAt: null, localLatencyMs: null }
 const listeners = new Set<() => void>()
 let consumers = 0
 let timer: ReturnType<typeof setInterval> | null = null
@@ -367,9 +408,17 @@ export function refreshMeshState(force = false): Promise<void> {
   }
   publish({ ...snapshot, loading: true })
   inFlight = (async () => {
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
     try {
       const value = await callEndpoint<unknown>('state')
-      publish({ state: normalizeState(value), loading: false, error: null, updatedAt: Date.now() })
+      const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+      publish({
+        state: normalizeState(value),
+        loading: false,
+        error: null,
+        updatedAt: Date.now(),
+        localLatencyMs: Math.max(0, elapsed),
+      })
     } catch (error) {
       const apiError = error instanceof MeshApiError ? error : new MeshApiError('client/unknown', String(error))
       publish({ ...snapshot, loading: false, error: apiError })

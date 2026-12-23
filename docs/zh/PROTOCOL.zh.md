@@ -2,7 +2,7 @@
 
 [English](../PROTOCOL.md) | 简体中文
 
-状态：**wire protocol v1 稳定版**（插件 `0.1.17`）。本文是实现与安全评审的规范依据，
+状态：**wire protocol v1 稳定版**（插件 `0.1.18`）。本文是实现与安全评审的规范依据，
 `src/shared/protocol.ts` 是这份契约的可执行形式。
 
 ## 目录
@@ -205,6 +205,10 @@ daemon 回复密封的 `server_auth`：
 2. `paired`：daemon 检查撤销状态与授权过期时间，再用配对记录中的公钥验签；未知、
    已撤销或已过期的 controller 以 `mesh/unauthorized`/`mesh/revoked` 拒绝，并关闭
    `4403`。
+   已配对的 auth 对象还可携带 `"probe": true`，表示 controller 只是在测 RTT，
+   ping 一次后就会关闭会话。daemon 仍将它计入入站上限，但不为该会话写
+   `session.opened`/`session.closed` 审计或更新 `lastSeenAt`。旧 daemon 会忽略
+   这个未知字段并照常记录审计。
 3. `pair-token`：daemon 校验 `daemonId`、令牌哈希、有效期与未使用状态，然后进入
    本机确认队列，回复 `approval: "pending"` 与 `requestId`。批准前只允许
    `pair.status`，不接受任何 portal 流；拒绝或超时会关闭会话。
@@ -280,6 +284,7 @@ plaintext      = 0x10 || UTF-8 JSON
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
 | `info` | `{}` | `{ device: { deviceId, name, platform, signPk, dhPk, appVersion }, protocol: 1, capabilities: ["rpc","portal","workspaces","pairing","relay"], hostLabel }` | 认证后的第一个调用。 |
+| `routes.list` | `{}` | `{ endpoints: [PairingEndpoint] }` | 需要 control 授权。返回 daemon 当前公布的直连与中继端点，供 controller 的 RTT 探测发现配对后才启用的直连监听。旧 daemon 返回 `mesh/not-found`，controller 保留票据中缓存的端点。 |
 | `workspaces.list` | `{ refresh?: boolean }` | `{ updatedAt, workspaces: [Workspace], truncated?: boolean }` | 默认缓存 60 秒，`refresh` 绕过；`truncated` 表示列表因 wire 预算被裁剪。 |
 | `workspaces.subscribe` | `{ intervalMs?: number }` | `{ ok: true }` | 仅确认；v1 由 controller 轮询。 |
 | `session.archive` | `{ sessionId, stopActivity? }` | `{ archived: true }` | 需要 control 授权；写入 daemon 的注册表归档集合。 |

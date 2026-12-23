@@ -34,6 +34,7 @@ const STATE = {
     revoked: false,
     scope: { kind: 'control', workspaces: 'all', expiresAt: null },
     status: 'online',
+    route: { kind: 'direct', endpoint: 'ws://100.64.0.4:6767/mesh', rttMs: 293 },
     remoteWorkspaces: {
       updatedAt: '2026-11-12T00:00:00.000Z',
       workspaces: [{
@@ -152,9 +153,21 @@ test('mounts the host bar above the native header and drives the switcher menu',
 
     const toggle = bar.querySelector('[data-device-mesh-host-toggle]')
     assert.ok(toggle)
+    toggle.getBoundingClientRect = () => ({
+      left: 16,
+      right: 200,
+      top: 0,
+      bottom: 34,
+      width: 184,
+      height: 34,
+      x: 16,
+      y: 0,
+      toJSON: () => ({}),
+    })
     toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event)
     const menu = document.querySelector('[data-device-mesh-host-menu]')
     assert.ok(menu)
+    assert.equal((menu as HTMLElement).style.left, '24px', 'menu edge aligns with the toggle content, not its box')
     assert.ok(menu.textContent?.includes('Laptop'))
     assert.ok(menu.textContent?.includes('Studio'))
     assert.equal(
@@ -163,6 +176,20 @@ test('mounts the host bar above the native header and drives the switcher menu',
       'a controller-only peer must not be offered as a remote host',
     )
     assert.equal(menu.querySelector('[data-dm-host-id="dm_controller"]'), null)
+    const remoteItem = menu.querySelector('[data-dm-host-id="dm_remote"]')
+    assert.ok(remoteItem)
+    assert.ok(remoteItem.querySelector('.dm-host-item-icon svg'), 'the platform icon must be rendered')
+    assert.equal(remoteItem.querySelector('.dm-host-item-latency')?.textContent, '293ms')
+    assert.equal(
+      remoteItem.querySelector('.dm-host-item-network-text')?.textContent,
+      'host.networkTailscale 100.64.0.4:6767',
+    )
+    assert.ok(remoteItem.querySelector('.dm-host-item-network svg'))
+    const localItem = menu.querySelector('[data-dm-host-id="local"]')
+    assert.ok(localItem)
+    assert.ok(localItem.querySelector('.dm-host-item-icon svg'))
+    assert.equal(localItem.querySelector('.dm-host-item-network-text')?.textContent, 'host.networkLocal')
+    assert.ok(localItem.querySelector('.dm-host-item-latency')?.textContent, 'the local API round-trip is shown')
     assert.equal(toggle.getAttribute('aria-expanded'), 'true')
 
     const add = menu.querySelector('[data-dm-add-host]')
@@ -178,6 +205,54 @@ test('mounts the host bar above the native header and drives the switcher menu',
 
   assert.equal(document.querySelector('[data-device-mesh-host-bar]'), null)
   assert.equal(document.querySelector('[data-device-mesh-remote-workspaces]'), null)
+})
+
+test('host menu labels relay and LAN routes with their latency', async () => {
+  setupDom()
+  setGlobal('fetch', async () => {
+    const devices = [
+      {
+        ...STATE.devices[0],
+        route: { kind: 'relay', endpoint: 'wss://relay.paseo.sh/ws', rttMs: 42 },
+      },
+      {
+        ...STATE.devices[0],
+        deviceId: 'dm_lan',
+        name: 'LAN box',
+        route: { kind: 'direct', endpoint: 'ws://192.168.1.20:45871/mesh', rttMs: 5.4 },
+      },
+    ]
+    return {
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: async () => ({ ok: true, value: { ...STATE, devices } }),
+    }
+  })
+  await refreshMeshState()
+  const teardown = mountSidebarHost({
+    t: (key: string) => key,
+    openDevices: () => {},
+    openPortal: () => {},
+    connectDevice: () => {},
+  })
+  try {
+    const toggle = document.querySelector('[data-device-mesh-host-toggle]')
+    assert.ok(toggle)
+    toggle.dispatchEvent(new window.MouseEvent('click', { bubbles: true }) as unknown as Event)
+    const menu = document.querySelector('[data-device-mesh-host-menu]')
+    assert.ok(menu)
+    const relay = menu.querySelector('[data-dm-host-id="dm_remote"]')
+    assert.ok(relay)
+    assert.equal(relay.querySelector('.dm-host-item-network-text')?.textContent, 'host.networkRelay relay.paseo.sh')
+    assert.equal(relay.querySelector('.dm-host-item-latency')?.textContent, '42ms')
+    const lan = menu.querySelector('[data-dm-host-id="dm_lan"]')
+    assert.ok(lan)
+    assert.equal(lan.querySelector('.dm-host-item-network-text')?.textContent, 'host.networkLan 192.168.1.20:45871')
+    assert.equal(lan.querySelector('.dm-host-item-latency')?.textContent, '5.4ms')
+  } finally {
+    teardown()
+  }
 })
 
 test('falls back to the local host for a controller-only selection', async () => {
