@@ -253,11 +253,16 @@ describe('portal-controller: capability token and cookie', () => {
       const first = await fetch(portal.url, { redirect: 'manual' })
       assert.equal(first.status, 303)
       assert.equal(first.headers.get('location'), '/')
+      assert.equal(first.headers.get('referrer-policy'), 'strict-origin')
       const setCookie = first.headers.getSetCookie()[0]
       assert.ok(setCookie)
       assert.match(setCookie, /HttpOnly/u)
       assert.match(setCookie, /SameSite=None/u)
       assert.match(setCookie, /Secure/u)
+      const allCookies = first.headers.getSetCookie()
+      assert.equal(allCookies.length, 2)
+      assert.ok(allCookies.some(value => /SameSite=Lax/u.test(value) && !/Secure/u.test(value)),
+        'a WebKitGTK-compatible non-Secure Lax cookie is also issued')
 
       const cookie = cookieFrom(first)
       const page = await fetch(`${portal.origin}/`, { headers: { cookie, 'sec-fetch-site': 'same-origin' } })
@@ -267,6 +272,7 @@ describe('portal-controller: capability token and cookie', () => {
       assert.equal(page.headers.get('content-security-policy'), "default-src 'self'; script-src 'self'")
       assert.equal(page.headers.get('set-cookie'), null)
       assert.equal(page.headers.get('x-keep'), 'yes')
+      assert.equal(page.headers.get('referrer-policy'), 'strict-origin')
 
       const exchange = session.httpExchanges[0]
       assert.ok(exchange)
@@ -996,6 +1002,27 @@ describe('portal-controller: loopback request validation', () => {
       // an absent header is rejected rather than treated as a browser read.
       const unmarked = await rawHttp(`${portal.origin}/`, { headers: { cookie }, fetchSite: null })
       assert.equal(unmarked.status, 403)
+      // Legacy WebKitGTK omits Fetch Metadata. It is accepted only with an
+      // exact same-origin Origin or origin-only Referer that JS cannot forge.
+      const unmarkedReferer = await rawHttp(`${portal.origin}/`, {
+        headers: { cookie, referer: `${portal.origin}/` },
+        fetchSite: null,
+      })
+      assert.equal(unmarkedReferer.status, 200)
+      const unmarkedOrigin = await rawHttp(`${portal.origin}/`, {
+        headers: { cookie, origin: portal.origin },
+        fetchSite: null,
+      })
+      assert.equal(unmarkedOrigin.status, 200)
+      const crossPortReferer = await rawHttp(`${portal.origin}/`, {
+        headers: { cookie, referer: `${crossPortOrigin}/` },
+        fetchSite: null,
+      })
+      assert.equal(crossPortReferer.status, 403)
+      const invalidSiteWithReferer = await rawHttp(`${portal.origin}/`, {
+        headers: { cookie, referer: `${portal.origin}/`, 'sec-fetch-site': 'same-site' },
+      })
+      assert.equal(invalidSiteWithReferer.status, 403)
       // An address-bar navigation is `none`, and a same-origin page request is
       // `same-origin`; both are allowed.
       const navigation = await fetch(`${portal.origin}/`, { headers: { cookie, 'sec-fetch-site': 'none' } })
@@ -1010,6 +1037,54 @@ describe('portal-controller: loopback request validation', () => {
         headers: { cookie, origin: portal.origin, 'sec-fetch-site': 'same-origin' },
       })
       assert.equal(sameOrigin.status, 200)
+    } finally {
+      await portal.close()
+    }
+  })
+
+  it('uses a scripted same-origin bootstrap when a legacy browser omits Fetch Metadata', async () => {
+    const session = new FakeMeshSession({
+      remote: fakeDescriptor(),
+      http: async () => ({
+        streamId: 9,
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: streamOf('remote-ui'),
+      }),
+    })
+    const portal = await PortalController.open({
+      session,
+      deviceId: 'dm_device',
+      token: 'legacy-browser-token',
+      idleTimeoutMs: 60_000,
+    })
+    try {
+      const agent = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 Safari/605.1.15'
+      const first = await rawHttp(portal.url, {
+        headers: { 'user-agent': agent },
+        fetchSite: null,
+      })
+      assert.equal(first.status, 200)
+      assert.match(first.body, /location\.replace\("\/"\)/u)
+      assert.equal(first.headers['referrer-policy'], 'strict-origin')
+      const setCookie = first.headers['set-cookie']
+      const cookieHeaders = Array.isArray(setCookie) ? setCookie : (setCookie === undefined ? [] : [setCookie])
+      const legacyCookie = cookieHeaders.find(value => /SameSite=Lax/u.test(value))
+      assert.ok(legacyCookie, 'the Lax cookie is the one WebKitGTK can store over loopback HTTP')
+      const cookie = legacyCookie.split(';')[0] ?? ''
+      assert.ok(cookie.length > 0)
+      // The bootstrap's scripted navigation is same-origin and carries our
+      // origin-only Referer; no Fetch Metadata is needed for the next hop.
+      const page = await rawHttp(`${portal.origin}/`, {
+        headers: { cookie, referer: `${portal.origin}/`, 'user-agent': agent },
+        fetchSite: null,
+      })
+      assert.equal(page.status, 200)
+      assert.equal(page.body, 'remote-ui')
+      assert.equal(page.headers['referrer-policy'], 'strict-origin')
+      // Non-browser callers keep the ordinary 303 redirect handshake.
+      const scripted = await rawHttp(portal.url, { fetchSite: null })
+      assert.equal(scripted.status, 303)
     } finally {
       await portal.close()
     }

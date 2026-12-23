@@ -340,15 +340,20 @@ portal 让 controller 的浏览器打开 **完整的远端 DSH Web UI**，而不
 
 - 只绑定 `127.0.0.1`，端口由 OS 分配；本地 API 返回
   `http://127.0.0.1:<port>/?token=<32 字节 base64url>`。
-- 首次携带合法 `?token=` 的导航返回 `303`，并设置
-  `Set-Cookie: <portal-cookie>=<token>; Path=/; HttpOnly; SameSite=None; Secure`
-  （回环属于安全上下文）。token 在 portal 关闭前可再次使用。
+- 非浏览器客户端首次携带合法 `?token=` 的导航返回 `303`，并设置
+  `SameSite=None; Secure` 与 `SameSite=Lax` 两个 `HttpOnly` portal cookie
+  （token 在 portal 关闭前可再次使用）。真实浏览器如果缺少 `Sec-Fetch-Site`
+  （旧版 WebKitGTK），或从跨站入口携带能力令牌进入，会收到 `200` 同源 bootstrap：
+  设置 cookie 后执行脚本化同源导航。重定向与 bootstrap 页面发送
+  `Referrer-Policy: strict-origin`。
 - 浏览器 cookie 按**主机**（不含端口）生效，回环 portal 因此共享 cookie jar；
   隔离靠请求校验而不是 cookie 名：所有请求必须携带精确的 `Host`
   （`127.0.0.1:<portal-port>`）；HTTP 请求必须同源（`Sec-Fetch-Site:
   same-origin` 或 `none`，且存在 `Origin` 时必须匹配）；带 cookie 的请求若缺少
-  `Sec-Fetch-Site` 一律拒绝，因此要求浏览器提供 Fetch Metadata（不支持非浏览器
-  cookie 客户端）；WebSocket 升级必须携带精确的 portal `Origin`。这样本机其他回环页面无法借用已打开 portal 的 cookie。
+  `Sec-Fetch-Site`，只有在携带精确同源 `Origin` 或来自该 portal bootstrap 的
+  仅含 origin 的 `Referer` 时才接受（旧版 WebKitGTK）。显式 `same-site`/
+  `cross-site` 元数据或缺少证明一律拒绝；WebSocket 升级必须携带精确的 portal
+  `Origin`。这样本机其他回环页面无法借用已打开 portal 的 cookie。
   但 cookie 按 host 共享、不按端口隔离：用户访问的其他本机 HTTP 服务可在服务端
   读到它，请把本机进程视为部分可信。
 - portal 代理请求在控制器重连期间可幂等重试：会话关闭时等待 `adoptSession`，
@@ -518,10 +523,12 @@ paseo-relay v0.1.2 协议，可能随部署的 relay 版本变化。
 5. **最小权限**：默认 `control`；过期时间与撤销状态在每次 RPC 前检查，撤销立即
    关闭在线会话。
 6. **portal 隔离**：仅回环绑定、随机端口、32 字节能力令牌、
-   `HttpOnly; SameSite=None; Secure` cookie、方法白名单与 body/流上限。portal 校验精确的
-   `Host` authority；浏览器 HTTP 请求只允许同源（或为顶层导航），带 cookie 的请求
-   必须提供 `Sec-Fetch-Site`（`same-origin` 或 `none`），WebSocket 升级必须携带本
-   portal 的 `Origin`。`?token=` 能力令牌会从所有转发 path 中剥离，转发前
+   `HttpOnly` portal cookie（`SameSite=None; Secure` 加 `SameSite=Lax` 回环回退）、
+   方法白名单与 body/流上限。portal 校验精确的 `Host` authority；浏览器 HTTP
+   请求只允许同源（或为顶层导航），带 cookie 的请求必须提供 `Sec-Fetch-Site`
+   （`same-origin` 或 `none`），或仅在旧版 WebKitGTK 缺少该头时提供精确同源
+   `Origin`/仅含 origin 的 `Referer` 证明；WebSocket 升级必须携带本 portal 的
+   `Origin`。`?token=` 能力令牌会从所有转发 path 中剥离，转发前
    `Host`/`Origin`/`Referer` 会改写为 daemon 本机 DSH origin；DSH cookie 不会暴露
    给 controller。
 7. **凭据卫生**：私钥、令牌、nonce、握手哈希与 DSH cookie 不进入日志/审计；状态

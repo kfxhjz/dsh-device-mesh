@@ -121,6 +121,13 @@ jobs:
           DSH_CLI: dsh
           DSH_PORTAL_BROWSER: firefox
         run: npm run test:ui
+      - name: Install the pinned WebKit build
+        run: npx playwright-core install --with-deps webkit
+      - name: Check the portal in WebKit
+        env:
+          DSH_CLI: dsh
+          DSH_PORTAL_BROWSER: webkit
+        run: npm run test:ui
       - name: Upload E2E evidence
         if: always()
         uses: actions/upload-artifact@v7

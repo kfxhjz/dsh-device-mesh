@@ -104,8 +104,14 @@ test('the remote DSH UI boots through the portal in a real browser', { timeout: 
   // Playwright navigation errors include the capability URL in their call log.
   const documentResponse = await page.goto(portal.url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
     .catch(() => { throw new Error(`${engine} ${browser.version()} could not navigate to the portal document`) })
-  assert.equal(documentResponse?.status(), 200,
-    `${engine} ${browser.version()} returned HTTP ${documentResponse?.status()} for the portal document`)
+  if (documentResponse?.status() !== 200) {
+    const detail = await documentResponse?.text().catch(() => '')
+    const cookieNames = (await page.context().cookies()).map(cookie => cookie.name).join(',')
+    throw new Error(
+      `${engine} ${browser.version()} returned HTTP ${String(documentResponse?.status())} for the portal document`
+        + ` (${detail?.slice(0, 200) ?? ''}; cookies: ${cookieNames})`,
+    )
+  }
 
   await page.waitForFunction(
     () => (document.querySelectorAll('#root *').length ?? 0) > 50,
