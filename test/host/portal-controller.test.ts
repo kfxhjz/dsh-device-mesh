@@ -259,6 +259,10 @@ describe('portal-controller: capability token and cookie', () => {
       assert.match(setCookie, /HttpOnly/u)
       assert.match(setCookie, /SameSite=None/u)
       assert.match(setCookie, /Secure/u)
+      const allCookies = first.headers.getSetCookie()
+      assert.equal(allCookies.length, 2)
+      assert.ok(allCookies.some(value => /SameSite=Lax/u.test(value) && !/Secure/u.test(value)),
+        'a WebKitGTK-compatible non-Secure Lax cookie is also issued')
 
       const cookie = cookieFrom(first)
       const page = await fetch(`${portal.origin}/`, { headers: { cookie, 'sec-fetch-site': 'same-origin' } })
@@ -1064,9 +1068,10 @@ describe('portal-controller: loopback request validation', () => {
       assert.match(first.body, /location\.replace\("\/"\)/u)
       assert.equal(first.headers['referrer-policy'], 'strict-origin')
       const setCookie = first.headers['set-cookie']
-      const cookieHeader = Array.isArray(setCookie) ? setCookie[0] : setCookie
-      assert.ok(typeof cookieHeader === 'string')
-      const cookie = cookieHeader.split(';')[0] ?? ''
+      const cookieHeaders = Array.isArray(setCookie) ? setCookie : (setCookie === undefined ? [] : [setCookie])
+      const legacyCookie = cookieHeaders.find(value => /SameSite=Lax/u.test(value))
+      assert.ok(legacyCookie, 'the Lax cookie is the one WebKitGTK can store over loopback HTTP')
+      const cookie = legacyCookie.split(';')[0] ?? ''
       assert.ok(cookie.length > 0)
       // The bootstrap's scripted navigation is same-origin and carries our
       // origin-only Referer; no Fetch Metadata is needed for the next hop.

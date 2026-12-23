@@ -502,6 +502,7 @@ export class PortalController {
   private readonly onCloseCallback: (() => void) | undefined
   private readonly tokenValue: string
   private readonly cookieName: string
+  private readonly legacyCookieName: string
   private readonly cache: PortalCache | undefined
 
   private server: Server | undefined
@@ -529,6 +530,7 @@ export class PortalController {
     this.onCloseCallback = options.onClose
     this.tokenValue = options.token ?? toBase64Url(randomBytes(32))
     this.cookieName = cookieNameFor(this.tokenValue)
+    this.legacyCookieName = `${this.cookieName}-lax`
     this.cache = options.cacheDir === undefined ? undefined : new PortalCache(options.cacheDir)
   }
 
@@ -763,7 +765,7 @@ export class PortalController {
     // header being absent. Legacy WebKitGTK sends no Fetch Metadata at all;
     // accept it only when the browser also proves a same-origin traversal via
     // an exact Origin or an origin-only Referer (which page JS cannot forge).
-    const hasCookie = parseCookieHeader(request.headers.cookie, this.cookieName) !== undefined
+    const hasCookie = this.portalCookie(request.headers.cookie) !== undefined
     if (hasCookie && !tokenEntry && site !== 'same-origin' && site !== 'none') {
       const origin = request.headers.origin
       const referer = request.headers.referer
@@ -826,7 +828,7 @@ export class PortalController {
       }
       return { kind: 'ok' }
     }
-    const cookie = parseCookieHeader(request.headers.cookie, this.cookieName)
+    const cookie = this.portalCookie(request.headers.cookie)
     if (cookie === undefined || !safeEqual(cookie, this.tokenValue)) {
       return { kind: 'reject', status: 403, message: 'portal capability cookie is missing or invalid' }
     }
@@ -846,7 +848,7 @@ export class PortalController {
       'cache-control': 'no-store',
       'referrer-policy': PORTAL_REFERRER_POLICY,
       'content-security-policy': "default-src 'none'; script-src 'unsafe-inline'",
-      'set-cookie': this.cookieSetHeader(),
+      'set-cookie': this.cookieSetHeaders(),
     })
     response.end(body)
   }
@@ -871,12 +873,22 @@ export class PortalController {
     response.end(`${message}\n`)
   }
 
-  private cookieSetHeader(): string {
-    // The Desktop renderer is a `dsh-app:` document, so its iframe is cross-site.
-    // SameSite=None + Secure lets Chromium carry the cookie into that frame
-    // (loopback is a secure context); the request fence still rejects every
-    // cross-site cookie request, so only the portal's own same-origin frames use it.
-    return `${this.cookieName}=${this.tokenValue}; Path=/; HttpOnly; SameSite=None; Secure`
+  private portalCookie(header: string | undefined): string | undefined {
+    return parseCookieHeader(header, this.cookieName)
+      ?? parseCookieHeader(header, this.legacyCookieName)
+  }
+
+  private cookieSetHeaders(): string[] {
+    // The Desktop renderer is a `dsh-app:` document, so its iframe is
+    // cross-site. SameSite=None + Secure lets Chromium carry the cookie into
+    // that frame (loopback is a secure context). WebKitGTK on Linux rejects a
+    // Secure cookie set from plain HTTP 127.0.0.1, so also issue a Lax variant
+    // without Secure for a top-level same-site portal. The request fence still
+    // requires same-origin Fetch Metadata or an origin-only Referer for both.
+    return [
+      `${this.cookieName}=${this.tokenValue}; Path=/; HttpOnly; SameSite=None; Secure`,
+      `${this.legacyCookieName}=${this.tokenValue}; Path=/; HttpOnly; SameSite=Lax`,
+    ]
   }
 
   private async handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -935,7 +947,7 @@ export class PortalController {
         }
         response.writeHead(303, {
           location: auth.location,
-          'set-cookie': this.cookieSetHeader(),
+          'set-cookie': this.cookieSetHeaders(),
           'cache-control': 'no-store',
           'referrer-policy': PORTAL_REFERRER_POLICY,
         })
