@@ -312,6 +312,13 @@ inert，所以本地草稿与订阅不会丢失。远端 pane 可见时，控制
 - 这条正常路径不需要改 `ui-workspace`。镜像回退仍通过原生 Workspaces 区块附近的
   注入实现；将来 DSH 改变这些哈希类名时回退会自动隐藏，Devices 面板仍是管理入口。
 
+远端 pane 会保留最近使用过的两台设备的页面文档。A→B 时 B 使用自己的 iframe，
+A 只是隐藏（WebSocket 保持连接），不会被卸载；切回 A 会复用其已加载的文档、内存
+UI 状态和会话。加入第三台设备时淘汰最久未使用的缓存 iframe。同一设备的 portal
+origin 或能力令牌变化会重新加载对应条目；隐藏缓存页面发来的消息不能改变当前可见
+页面的会话或侧栏布局。每台设备最后活跃的 Session、工作区展开状态和镜像视图选项仍
+保存在控制端 localStorage 中，因此完整重开 portal 后也能通过 Session 深链恢复。
+
 ## 9. 平台矩阵
 
 | 能力 | A：Linux 桌面 | B：Linux 服务端（`dsh web --no-open`） | C：macOS 桌面 | D：移动端（未来：Android / iOS / 鸿蒙） |

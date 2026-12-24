@@ -48,15 +48,27 @@ let reloadButton: HTMLButtonElement | null = null
 let externalButton: HTMLButtonElement | null = null
 let closeButton: HTMLButtonElement | null = null
 
+const MAX_CACHED_REMOTE_PANES = 2
+
+interface PaneEntry {
+  readonly deviceId: string
+  readonly iframe: HTMLIFrameElement
+  origin: string | null
+  identity: string | null
+  loaded: boolean
+  activeSession: string | null
+}
+
+const entries = new Map<string, PaneEntry>()
+let entryOrder: string[] = []
+let currentEntry: PaneEntry | null = null
+
 let root: HTMLElement | null = null
 let iframe: HTMLIFrameElement | null = null
 let barNode: HTMLElement | null = null
 let titleNode: HTMLElement | null = null
 let currentDeviceId: string | null = null
 let currentPortalOrigin: string | null = null
-/** Origin plus capability token of the portal URL currently loaded in the iframe. */
-let currentPortalIdentity: string | null = null
-let loaded = false
 let activeSession: string | null = null
 let pendingSession: string | null = null
 let pendingNewSession: RemoteNewSessionRequest | null = null
@@ -98,7 +110,8 @@ function injectStyle(): void {
     .dm-remote-pane-spacer { flex: 1; }
     .dm-remote-pane-btn { border: 1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.25)); background: transparent; color: inherit; border-radius: 6px; padding: 3px 9px; font: inherit; cursor: pointer; }
     .dm-remote-pane-btn:hover { background: var(--dsw-alias-bg-l2, rgba(127,127,127,.12)); }
-    .dm-remote-pane-frame { flex: 1; width: 100%; border: 0; background: var(--dsw-alias-bg-base, #fff); }
+    .dm-remote-pane-frame, .dm-remote-pane-frame-cached { flex: 1; width: 100%; border: 0; background: var(--dsw-alias-bg-base, #fff); }
+    .dm-remote-pane-frame-cached { display: none; }
     .dm-remote-pane-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: var(--dsw-alias-bg-base, #fff); font: 13px/1.5 var(--dsw-font-family, system-ui); color: var(--dsw-alias-text-secondary, #888); }
     .dm-remote-pane-loading[hidden] { display: none; }
   `
@@ -135,6 +148,70 @@ function portalIdentityOf(url: string): string | null {
   } catch {
     return null
   }
+}
+
+function syncActiveEntry(entry: PaneEntry): void {
+  currentEntry = entry
+  iframe = entry.iframe
+  currentDeviceId = entry.deviceId
+  currentPortalOrigin = entry.origin
+  activeSession = entry.activeSession
+}
+
+function dropEntry(deviceId: string): void {
+  const entry = entries.get(deviceId)
+  if (entry === undefined) return
+  entries.delete(deviceId)
+  entryOrder = entryOrder.filter(id => id !== deviceId)
+  entry.iframe.remove()
+  if (currentEntry === entry) {
+    currentEntry = null
+    iframe = null
+    currentDeviceId = null
+    currentPortalOrigin = null
+    activeSession = null
+  }
+}
+
+function evictEntriesExcept(activeDeviceId: string): void {
+  while (entryOrder.length > MAX_CACHED_REMOTE_PANES) {
+    const oldest = entryOrder.find(id => id !== activeDeviceId)
+    if (oldest === undefined) break
+    dropEntry(oldest)
+  }
+}
+
+function createEntry(deviceId: string): PaneEntry {
+  const frame = h('iframe', {
+    class: 'dm-remote-pane-frame-cached',
+    title: paneStrings.title,
+    allow: 'clipboard-read; clipboard-write',
+    hidden: '',
+  })
+  const entry: PaneEntry = {
+    deviceId,
+    iframe: frame,
+    origin: null,
+    identity: null,
+    loaded: false,
+    activeSession: null,
+  }
+  frame.addEventListener('load', () => {
+    entry.loaded = true
+    if (currentEntry !== entry) return
+    if (loadingTimer !== undefined) {
+      clearTimeout(loadingTimer)
+      loadingTimer = undefined
+    }
+    if (loadingNode !== null) loadingNode.hidden = true
+    // The remote shell may strip the URL query before its plugin boots; a
+    // message sent when the document loads can still arrive before the
+    // plugin's listener is installed, so retry briefly.
+    scheduleSessionMessages()
+  })
+  entries.set(deviceId, entry)
+  if (root !== null) root.insertBefore(frame, loadingNode)
+  return entry
 }
 
 function embedUrl(url: string): string {
@@ -208,6 +285,16 @@ function postAction(request: RemotePaneActionRequest): void {
   } catch { /* ignore */ }
 }
 
+function postOpenSession(target: HTMLIFrameElement, origin: string | null, sessionId: string): void {
+  try {
+    target.contentWindow?.postMessage({
+      source: 'dsh-device-mesh-parent',
+      kind: 'open-session',
+      sessionId,
+    }, origin ?? '*')
+  } catch { /* ignore */ }
+}
+
 /**
  * Deliver the pending navigation to the remote shell.
  *
@@ -233,13 +320,7 @@ function scheduleSessionMessages(): void {
       return
     }
     if (pendingSession === null || iframe === null) return
-    try {
-      iframe.contentWindow?.postMessage({
-        source: 'dsh-device-mesh-parent',
-        kind: 'open-session',
-        sessionId: pendingSession,
-      }, currentPortalOrigin ?? '*')
-    } catch { /* ignore */ }
+    postOpenSession(iframe, currentPortalOrigin, pendingSession)
   }, delay))
 }
 
@@ -329,7 +410,13 @@ function mount(): boolean {
     titleNode = h('span', { class: 'dm-remote-pane-title' })
     reloadButton = h('button', { class: 'dm-remote-pane-btn', type: 'button' }, paneStrings.reload)
     reloadButton.addEventListener('click', () => {
-      if (iframe !== null) iframe.src = reloadUrl(iframe.src)
+      if (iframe === null) return
+      if (currentEntry !== null) currentEntry.loaded = false
+      if (loadingNode !== null) {
+        loadingNode.hidden = false
+        loadingNode.textContent = paneStrings.loading
+      }
+      iframe.src = reloadUrl(iframe.src)
     })
     externalButton = h('button', { class: 'dm-remote-pane-btn', type: 'button' }, paneStrings.openExternal)
     externalButton.addEventListener('click', () => {
@@ -338,25 +425,21 @@ function mount(): boolean {
     })
     closeButton = h('button', { class: 'dm-remote-pane-btn', type: 'button' }, paneStrings.close)
     closeButton.addEventListener('click', () => { hideRemotePane() })
-    iframe = h('iframe', { class: 'dm-remote-pane-frame', title: paneStrings.title, allow: 'clipboard-read; clipboard-write' })
-    iframe.addEventListener('load', () => {
-      loaded = true
-      if (loadingTimer !== undefined) clearTimeout(loadingTimer)
-      if (loadingNode !== null) loadingNode.hidden = true
-      // The remote shell may strip the URL query before its plugin boots; a
-      // message sent when the document loads can still arrive before the
-      // plugin's listener is installed, so retry briefly.
-      scheduleSessionMessages()
-    })
     loadingNode = h('div', { class: 'dm-remote-pane-loading', role: 'status' }, paneStrings.loading)
     barNode = h('div', { class: 'dm-remote-pane-bar' }, titleNode, h('span', { class: 'dm-remote-pane-spacer' }), reloadButton, externalButton, closeButton)
     root = h('div', { [PANE_ATTR]: '', role: 'region', 'aria-label': paneStrings.ariaLabel },
       barNode,
-      iframe,
       loadingNode)
     messageHandler = (event: MessageEvent): void => {
-      if (event.source !== iframe?.contentWindow) return
-      if (currentPortalOrigin !== null && event.origin !== currentPortalOrigin) return
+      let entry: PaneEntry | undefined
+      for (const candidate of entries.values()) {
+        if (candidate.iframe.contentWindow === event.source
+          && (candidate.origin === null || candidate.origin === event.origin)) {
+          entry = candidate
+          break
+        }
+      }
+      if (entry === undefined) return
       const data = event.data as {
         source?: unknown
         kind?: unknown
@@ -365,7 +448,8 @@ function mount(): boolean {
       } | null
       if (data?.source === 'dsh-device-mesh-remote' && data.kind === 'session-changed'
         && typeof data.sessionId === 'string' && data.sessionId.length > 0) {
-        activeSession = data.sessionId
+        entry.activeSession = data.sessionId
+        if (currentEntry === entry) activeSession = data.sessionId
         return
       }
       if (data?.source === 'dsh-device-mesh-remote' && data.kind === 'new-session-failed') {
@@ -373,9 +457,13 @@ function mount(): boolean {
         return
       }
       if (data?.source !== 'dsh-device-mesh-portal' || data.kind !== 'auth-failed') return
-      const url = iframe?.src
+      if (currentEntry !== entry) {
+        dropEntry(entry.deviceId)
+        return
+      }
+      const url = entry.iframe.src
       hideRemotePane()
-      if (url !== undefined && url.length > 0) {
+      if (url.length > 0) {
         try { window.open(externalPortalUrl(url), '_blank', 'noopener,noreferrer') } catch { /* ignore */ }
       }
     }
@@ -399,54 +487,89 @@ export function showRemotePane(
 ): boolean {
   paneStrings = strings
   if (!canEmbed()) return false
-  if (!mount() || root === null || iframe === null || titleNode === null) return false
-  iframe.title = paneStrings.title
+  if (!mount() || root === null || titleNode === null) return false
   root.setAttribute('aria-label', paneStrings.ariaLabel)
   if (reloadButton !== null) reloadButton.textContent = paneStrings.reload
   if (externalButton !== null) externalButton.textContent = paneStrings.openExternal
   if (closeButton !== null) closeButton.textContent = paneStrings.close
   const nextOrigin = originOf(url)
   const nextIdentity = portalIdentityOf(url)
-  const sameDevice = currentDeviceId === deviceId
-    && loaded
-    && currentPortalOrigin !== null
-    && currentPortalOrigin === nextOrigin
-    && currentPortalIdentity !== null
-    && currentPortalIdentity === nextIdentity
-  if (currentDeviceId !== deviceId) activeSession = null
-  currentDeviceId = deviceId
+  const previous = currentEntry
+  let entry = entries.get(deviceId)
+  if (entry === undefined) entry = createEntry(deviceId)
+  entryOrder = entryOrder.filter(id => id !== deviceId)
+  entryOrder.push(deviceId)
+  evictEntriesExcept(deviceId)
+  if (previous !== null && previous !== undefined && previous !== entry) {
+    // Cancel messages belonging to the outgoing entry; the cached document
+    // stays alive but must not act on a navigation meant for the new host.
+    for (const timer of sessionTimers) clearTimeout(timer)
+    sessionTimers = []
+    pendingAction = null
+    pendingNewSession = null
+    pendingSession = null
+    if (loadingTimer !== undefined) {
+      clearTimeout(loadingTimer)
+      loadingTimer = undefined
+    }
+    previous.iframe.hidden = true
+    previous.iframe.className = 'dm-remote-pane-frame-cached'
+  }
+  const samePage = entry.origin !== null
+    && entry.origin === nextOrigin
+    && entry.identity !== null
+    && entry.identity === nextIdentity
   titleNode.textContent = deviceName
-  if (sameDevice) {
+  if (samePage) {
+    syncActiveEntry(entry)
+    entry.iframe.hidden = false
+    entry.iframe.className = 'dm-remote-pane-frame'
     // Keep the already-loaded remote SPA; only switch the Session inside it.
     if (action !== undefined) {
       pendingAction = action
       pendingNewSession = null
       pendingSession = null
-      scheduleSessionMessages()
+      if (entry.loaded) scheduleSessionMessages()
     } else if (newSession !== undefined) {
       pendingAction = null
       pendingNewSession = newSession
       pendingSession = null
-      scheduleSessionMessages()
+      if (entry.loaded) scheduleSessionMessages()
     } else {
       pendingAction = null
       pendingNewSession = null
       if (sessionId !== undefined && sessionId.length > 0) {
         for (const timer of sessionTimers) clearTimeout(timer)
         sessionTimers = []
-        try {
-          iframe.contentWindow?.postMessage({
-            source: 'dsh-device-mesh-parent',
-            kind: 'open-session',
-            sessionId,
-          }, currentPortalOrigin ?? '*')
-        } catch { /* ignore */ }
+        if (entry.loaded) postOpenSession(entry.iframe, entry.origin, sessionId)
+        else pendingSession = sessionId
+      }
+    }
+    if (loadingNode !== null) {
+      if (entry.loaded) {
+        loadingNode.hidden = true
+      } else {
+        loadingNode.hidden = false
+        loadingNode.textContent = paneStrings.loading
+        if (loadingTimer === undefined) {
+          loadingTimer = setTimeout(() => {
+            if (currentEntry === entry && !entry.loaded && loadingNode !== null) {
+              loadingNode.textContent = paneStrings.slow
+            }
+          }, 30_000)
+        }
       }
     }
   } else {
-    currentPortalOrigin = nextOrigin
-    currentPortalIdentity = nextIdentity
-    loaded = false
+    entry.origin = nextOrigin
+    entry.identity = nextIdentity
+    entry.loaded = false
+    entry.activeSession = null
+    syncActiveEntry(entry)
+    entry.iframe.hidden = false
+    entry.iframe.className = 'dm-remote-pane-frame'
+    for (const timer of sessionTimers) clearTimeout(timer)
+    sessionTimers = []
     pendingAction = action ?? null
     pendingSession = action === undefined && newSession === undefined && sessionId !== undefined && sessionId.length > 0
       ? sessionId
@@ -458,12 +581,13 @@ export function showRemotePane(
     }
     if (loadingTimer !== undefined) clearTimeout(loadingTimer)
     loadingTimer = setTimeout(() => {
-      if (!loaded && loadingNode !== null) {
+      if (currentEntry === entry && !entry.loaded && loadingNode !== null) {
         loadingNode.textContent = paneStrings.slow
       }
     }, 30_000)
-    iframe.src = embedUrl(url)
+    entry.iframe.src = embedUrl(url)
   }
+  entry.iframe.title = paneStrings.title
   root.hidden = false
   updateBounds()
   startBoundsTracking()
@@ -471,7 +595,7 @@ export function showRemotePane(
   return true
 }
 
-/** Hide the remote pane (the iframe is kept for a quick re-open). */
+/** Hide the remote pane; cached device iframes are kept for a quick re-open. */
 export function hideRemotePane(): void {
   // Do not let an unconsumed navigation leak into a later re-open/load.
   pendingNewSession = null
@@ -498,6 +622,10 @@ export function disposeRemotePane(): void {
   if (typeof document !== 'undefined') {
     document.getElementById(STYLE_ID)?.remove()
   }
+  for (const entry of entries.values()) entry.iframe.remove()
+  entries.clear()
+  entryOrder = []
+  currentEntry = null
   root = null
   iframe = null
   barNode = null
@@ -508,8 +636,6 @@ export function disposeRemotePane(): void {
   loadingNode = null
   currentDeviceId = null
   currentPortalOrigin = null
-  currentPortalIdentity = null
-  loaded = false
   activeSession = null
   pendingSession = null
 }
@@ -518,7 +644,6 @@ export function disposeRemotePane(): void {
 export function remotePaneDevice(): string | null {
   return root !== null && root.hidden === false ? currentDeviceId : null
 }
-
 
 /** Session the embedded remote shell currently shows, if reported. */
 export function remotePaneSession(): string | null {

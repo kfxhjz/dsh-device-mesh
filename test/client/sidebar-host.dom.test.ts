@@ -6,7 +6,13 @@ import { Window } from 'happy-dom'
 import { getMeshSnapshot, refreshMeshState } from '../../src/client/api.ts'
 import { listenForSessionNavigation } from '../../src/client/deep-link.ts'
 import { getSelectedHost, setSelectedHost } from '../../src/client/host-store.ts'
-import { disposeRemotePane, externalPortalUrl, remotePaneDevice, showRemotePane } from '../../src/client/remote-pane.ts'
+import {
+  disposeRemotePane,
+  externalPortalUrl,
+  remotePaneDevice,
+  remotePaneSession,
+  showRemotePane,
+} from '../../src/client/remote-pane.ts'
 import { mountSidebarHost } from '../../src/client/sidebar-host.ts'
 import type { ClientContext, RemotePaneActionRequest } from '../../src/client/types.ts'
 
@@ -558,6 +564,111 @@ test('remote pane strips dm-embed for external URLs and reloads when portal orig
     iframe.dispatchEvent(new window.Event('load') as unknown as Event)
     assert.equal(showRemotePane('dm_remote', 'Studio', 'http://127.0.0.1:42222/?token=t3', 's2'), true)
     assert.match(iframe.src, /[?&]token=t3(?:&|$)/u, 'a new capability token must reload iframe even on the same origin')
+  } finally {
+    disposeRemotePane()
+  }
+})
+
+test('keeps two remote pane pages and reuses a cached device on switch back', () => {
+  setupDom()
+  document.body.innerHTML = '<div class="shell_centerCol"></div>'
+  const frames = (): HTMLIFrameElement[] => [
+    ...document.querySelectorAll<HTMLIFrameElement>('iframe.dm-remote-pane-frame, iframe.dm-remote-pane-frame-cached'),
+  ]
+  try {
+    const aUrl = 'http://127.0.0.1:41111/?token=a1'
+    const bUrl = 'http://127.0.0.1:42222/?token=b1'
+    const cUrl = 'http://127.0.0.1:43333/?token=c1'
+    assert.equal(showRemotePane('dm_a', 'Alpha', aUrl, 'sa'), true)
+    const aFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(aFrame)
+    aFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    assert.equal(showRemotePane('dm_b', 'Beta', bUrl, 'sb'), true)
+    const bFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(bFrame)
+    assert.notEqual(bFrame, aFrame, 'a new device gets its own iframe')
+    bFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    assert.equal(frames().length, 2)
+    assert.equal(aFrame.hidden, true)
+    assert.equal(aFrame.className, 'dm-remote-pane-frame-cached')
+
+    const aSrc = aFrame.src
+    assert.equal(showRemotePane('dm_a', 'Alpha', aUrl, 'sa'), true)
+    assert.equal(document.querySelector('iframe.dm-remote-pane-frame'), aFrame)
+    assert.equal(aFrame.src, aSrc, 'switching back reuses the loaded A document without reloading')
+    assert.equal(aFrame.hidden, false)
+    assert.equal(bFrame.hidden, true)
+    assert.equal(frames().length, 2)
+
+    // Adding a third MRU device evicts the least-recently-used cached page
+    // (B), while the active A survives.
+    assert.equal(showRemotePane('dm_c', 'Gamma', cUrl), true)
+    const afterEvict = frames()
+    assert.equal(afterEvict.length, 2)
+    assert.ok(afterEvict.includes(aFrame), 'the active page must not be evicted')
+    assert.ok(!afterEvict.includes(bFrame), 'the least-recently-used page is evicted')
+    assert.equal(document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')?.src.includes('43333'), true)
+  } finally {
+    disposeRemotePane()
+  }
+})
+
+test('invalidates a cached page when its portal capability changes', () => {
+  setupDom()
+  document.body.innerHTML = '<div class="shell_centerCol"></div>'
+  try {
+    const aUrl = 'http://127.0.0.1:41111/?token=a1'
+    showRemotePane('dm_a', 'Alpha', aUrl, 'sa')
+    const aFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(aFrame)
+    aFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    showRemotePane('dm_b', 'Beta', 'http://127.0.0.1:42222/?token=b1', 'sb')
+    const bFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(bFrame)
+    bFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+
+    const reopenedUrl = 'http://127.0.0.1:41111/?token=a2'
+    assert.equal(showRemotePane('dm_a', 'Alpha', reopenedUrl, 'sa'), true)
+    assert.equal(document.querySelector('iframe.dm-remote-pane-frame'), aFrame)
+    assert.match(aFrame.src, /[?&]token=a2(?:&|$)/u, 'a cached page must reload for a new capability token')
+    assert.equal(bFrame.hidden, true)
+  } finally {
+    disposeRemotePane()
+  }
+})
+
+test('isolates session reports from hidden cached remote pages', () => {
+  setupDom()
+  document.body.innerHTML = '<div class="shell_centerCol"></div>'
+  const reportSession = (frame: HTMLIFrameElement, origin: string, sessionId: string): void => {
+    window.dispatchEvent(new window.MessageEvent('message', {
+      data: { source: 'dsh-device-mesh-remote', kind: 'session-changed', sessionId },
+      source: frame.contentWindow as unknown as Window,
+      origin,
+    }))
+  }
+  try {
+    const aOrigin = 'http://127.0.0.1:41111'
+    const bOrigin = 'http://127.0.0.1:42222'
+    showRemotePane('dm_a', 'Alpha', `${aOrigin}/?token=a1`, 'sa')
+    const aFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(aFrame)
+    aFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    reportSession(aFrame, aOrigin, 'sa-live')
+    assert.equal(remotePaneSession(), 'sa-live')
+
+    showRemotePane('dm_b', 'Beta', `${bOrigin}/?token=b1`, 'sb')
+    const bFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(bFrame)
+    bFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    reportSession(bFrame, bOrigin, 'sb-live')
+    assert.equal(remotePaneSession(), 'sb-live')
+    reportSession(aFrame, aOrigin, 'sa-updated')
+    assert.equal(remotePaneSession(), 'sb-live', 'a hidden cached page must not change the visible session')
+
+    showRemotePane('dm_a', 'Alpha', `${aOrigin}/?token=a1`, 'sa-live')
+    assert.equal(document.querySelector('iframe.dm-remote-pane-frame'), aFrame)
+    assert.equal(remotePaneSession(), 'sa-updated', 'switching back restores the cached page session')
   } finally {
     disposeRemotePane()
   }

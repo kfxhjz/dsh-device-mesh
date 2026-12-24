@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- Remote-host switching now keeps the two most-recently-used remote DSH pages
+  alive in hidden iframes. A↔B switching reuses each loaded page instead of
+  restarting it; adding a third host evicts the least-recently-used page, and
+  a changed portal capability token still forces a reload. Hidden pages cannot
+  overwrite the visible page's session or sidebar-layout state.
 - Cold remote-host loads now start an 8-way prefetch of manifest assets as soon
   as the portal opens, coalesce browser requests onto in-flight prefetches,
   reuse the manifest HTML for the first portal document request, and run the

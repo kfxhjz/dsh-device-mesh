@@ -299,6 +299,17 @@ remote A to remote B the context stays up until the new pane is visible. If the
 pane cannot be embedded, the older read-only mirror remains as a fallback; it is
 not shown while a remote pane owns the window.
 
+The remote pane keeps the two most-recently-used device documents alive.
+Switching A→B shows B in its own iframe and hides A (with its WebSocket)
+instead of unloading it; switching back reuses A's loaded document, in-memory
+UI state and session. Adding a third device evicts the least-recently-used
+cached iframe. A changed portal origin or capability token for the same device
+reloads that entry, and messages from a hidden cached page cannot change the
+visible page's session or sidebar layout. The last active session, workspace
+expansion and mirror view options remain remembered per device in the
+controller's localStorage, so the session deep link also survives a full portal
+reopen.
+
 The relay endpoint and the local relay daemon are separate: outbound controller
 sessions use the endpoint even when **Allow relay control of this device** is
 off. On a shared paseo-relay, running a second server slot from a controller can
