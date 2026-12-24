@@ -403,6 +403,11 @@ panel is part of the controller shell.
 | Scan pairing QR (controller) | `BarcodeDetector` on Chromium | Same | Same | Planned / not implemented; `BarcodeDetector`/WebView behavior unverified. |
 | Recommended production mode | LAN/Tailscale, or relay with direct disabled | Relay common | Same as A | Not applicable (no mobile build). |
 
+Windows is not yet part of the runtime matrix: its `check-windows` CI job covers
+build, typecheck, lint, unit/integration tests and packing only; direct, relay,
+portal E2E and manual verification are still Linux/macOS-only. See the
+[Windows smoke-test notes](development.md#windows-smoke-test-notes).
+
 Portal cookie authentication uses Fetch Metadata (`Sec-Fetch-Site`) when the
 browser sends it. Legacy WebKitGTK builds that omit the header use the
 same-origin bootstrap and origin-only Referer proof. The

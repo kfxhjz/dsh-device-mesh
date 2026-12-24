@@ -317,6 +317,10 @@ inert，所以本地草稿与订阅不会丢失。远端 pane 可见时，控制
 | 扫码（controller） | Chromium 的 `BarcodeDetector` | 同左 | 同左 | 计划中 / 未实现；`BarcodeDetector`/WebView 行为未验证。 |
 | 生产建议 | 仅内网/Tailscale，或开 relay 后关直连 | 常用 relay | 同 A | 不适用（没有移动端构建）。 |
 
+Windows 尚未纳入运行时矩阵：它的 `check-windows` CI job 只覆盖 build、
+typecheck、lint、单元/集成测试与打包；直连、relay、portal E2E 和人工验证仍只在
+Linux/macOS 上运行。见 [Windows 冒烟测试说明](development.zh.md#windows-冒烟测试说明)。
+
 portal 的 cookie 认证在浏览器发送 Fetch Metadata（`Sec-Fetch-Site`）时使用它；
 缺少该头的旧版 WebKitGTK 则通过同源 bootstrap 与仅含 origin 的 Referer 证明兼容。
 [发布检查清单](../../RELEASE.zh.md)记录了实际测试的 Chrome、Firefox 与 WebKit

@@ -51,6 +51,7 @@ DSH 设备网格是一个第三方 DSH 插件（host 插件 + Web client 插件�
 | **A** | Linux 桌面版 DSH | 被控 + 主控 | ✅ | ✅ | host 与主控流程已用 `dsh web` 验证；桌面 UI 待确认 |
 | **B** | Linux 服务端，`dsh web --no-open` | 被控 + 主控 | ✅ | ✅ | 已用 `dsh web` 端到端验证 |
 | **C** | macOS 桌面版 DSH | 被控 + 主控 | ✅ | ✅ | 已用 `dsh web` 验证；Electron 窗口 / 右侧栏 UI 待确认 |
+| **W** | Windows 桌面版 DSH | 被控 + 主控 | 未做 E2E 验证 | 未做 E2E 验证 | `check-windows` CI 已通过 build/typecheck/lint/单测/打包；浏览器 E2E 与人工 UI 矩阵尚未运行 |
 | **D** | 未来官方移动版 DSH（Android / iOS / 鸿蒙） | 主控（后续可做被控） | 计划中 | 计划中 | 尚未实现 |
 
 典型用法（带撇号的设备表示同类中的第二台；任意已授权方向都支持，包括同类设备之间）：
@@ -101,7 +102,9 @@ Device A (daemon)                              Device B (controller)
 - **pnpm**，用于 `dsh plugin add`/`remove`：DSH CLI 会把这两个命令转发给 pnpm，所以
   桌面版自带的 CLI 仍然需要 `PATH` 上有可用的 pnpm。CI 会安装 pnpm 11，pnpm 主版本
   应与 DSH 基线保持一致。
-- **macOS 或 Linux** 属于已测试矩阵。Windows 不在测试矩阵内。
+- **macOS 或 Linux** 属于完整测试的运行矩阵。Windows 目前只有 CI 覆盖的
+  build、typecheck、lint、单元测试与打包；浏览器 E2E、直连/中继和人工 UI 矩阵
+  尚未验证。见 [Windows 冒烟测试说明](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/development.zh.md#windows-冒烟测试说明)。
 - **可选：** 一个公网可达的 [paseo-relay](https://github.com/kfxhjz/paseo-relay) `v0.1.2` 实例，用于跨公网配对。内网和 Tailscale 不需要。
 
 ## 安装
@@ -344,7 +347,8 @@ test/         单元、传输与端到端测试
 - **未验证的 UI 路径。** 桌面 Electron 中「新窗口打开 portal / 右侧栏打开」需要安装后人工目视确认。真机摄像头扫码尚未测试；目前没有移动端（Android / iOS / 鸿蒙）构建。
 - **不做文件、剪贴板或屏幕串流。** 不做多跳/级联，也不与 Paseo 原生协议互通——只复用 paseo-relay 的路由。
 - **版本耦合。** DSH 的 slot 与服务契约可能随版本变化。插件以 `0.3.0-rc.2` 为基线测试，遇到不兼容的协议版本会失败关闭。
-- **Windows** 不在测试矩阵内。
+- **Windows** 已有 build、typecheck、lint、单元测试与打包的 CI 覆盖，但浏览器
+  E2E 和人工运行矩阵尚未测试；见 [Windows 冒烟测试说明](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/zh/development.zh.md#windows-冒烟测试说明)。
 
 ## 文档
 

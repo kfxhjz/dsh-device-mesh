@@ -30,6 +30,12 @@ npm pack --dry-run     # must list 11 files (lib/, client.js, cordis.patch.yml, 
 | `npm pack --dry-run` | 11 files, no tests/docs/`node_modules`/secrets |
 | `git status --short` | empty |
 
+Windows has a separate `check-windows` CI job (build, typecheck, lint,
+`check:scripts`, unit/integration tests and pack check). The full
+`release:check`, coverage, E2E and manual matrix above run on Ubuntu/macOS;
+Windows is not yet part of that runtime matrix. See
+`docs/development.md#windows-smoke-test-notes`.
+
 Optional environment for the E2E suite:
 
 - `DSH_CLI=/path/to/dsh` — defaults to the desktop app's bundled CLI, then `dsh` on `PATH`.
@@ -119,8 +125,10 @@ Safari, iOS and minimum browser versions were not tested.
 
 - Developer preview: DSH plugin/slot/service contracts can change between
   versions; rerun this checklist for each DSH upgrade.
-- Windows is not part of the tested matrix. Android/iOS/HarmonyOS have no build
-  yet (the controller is a Web client bundle).
+- Windows currently has CI coverage for build, typecheck, lint, unit tests and
+  packing only; browser E2E and the manual runtime matrix are not yet tested.
+  Android/iOS/HarmonyOS have no build yet (the controller is a Web client
+  bundle).
 - Revocation and grant expiry close sessions immediately on revoke and within a
   30-second sweep for expiry; the close code for revocation is `1000`, not
   `4403`.

@@ -80,6 +80,7 @@ device profile.
 | **A** | Linux desktop DSH | daemon + controller | ✅ | ✅ | Host + controller flow verified via `dsh web`; desktop UI pending |
 | **B** | Linux server, `dsh web --no-open` | daemon + controller | ✅ | ✅ | Verified end to end via `dsh web` |
 | **C** | macOS desktop DSH | daemon + controller | ✅ | ✅ | Verified via `dsh web`; Electron window/right-sidebar UI pending |
+| **W** | Windows desktop DSH | daemon + controller | Not E2E-tested | Not E2E-tested | `check-windows` CI passes build/typecheck/lint/unit/pack; browser E2E and manual UI matrix not run |
 | **D** | Future official mobile DSH (Android / iOS / HarmonyOS) | controller (daemon later) | planned | planned | Not implemented |
 
 Typical usage (a prime denotes a second device of the same class; any authorized
@@ -153,8 +154,10 @@ Device A (daemon)                              Device B (controller)
 - **pnpm** for `dsh plugin add`/`remove`: the DSH CLI forwards those commands to
   pnpm, so the desktop app's bundled CLI still needs a working pnpm on `PATH`.
   CI installs pnpm 11 and the pnpm major should track the DSH baseline.
-- **macOS or Linux** for the tested matrix. Windows is not part of the tested
-  matrix.
+- **macOS or Linux** for the fully tested runtime matrix. Windows currently has
+  CI coverage for build, typecheck, lint, unit tests and packing only; its
+  browser E2E, direct/relay and manual UI matrix are not yet verified. See the
+  [Windows smoke-test notes](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/development.md#windows-smoke-test-notes).
 - **Optional:** a publicly reachable [paseo-relay](https://github.com/kfxhjz/paseo-relay)
   `v0.1.2` instance for internet-wide pairing. LAN and Tailscale do not need it.
 
@@ -559,7 +562,9 @@ baseline modules must stay external.
 - **Version coupling.** DSH slot and service contracts can change between
   versions. The plugin is tested against `0.3.0-rc.2` and fails closed on an
   incompatible protocol version.
-- **Windows** is not in the tested matrix.
+- **Windows** has CI coverage for build, typecheck, lint, unit tests and
+  packing, but browser E2E and the manual runtime matrix are not yet tested;
+  see the [Windows smoke-test notes](https://github.com/kfxhjz/dsh-device-mesh/blob/main/docs/development.md#windows-smoke-test-notes).
 
 ## Docs
 

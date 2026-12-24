@@ -375,6 +375,48 @@ DSH `0.3.0-rc.2` 和 `DSH_CLI=dsh` 运行。另有独立的 `e2e-relay` job 会�
 `v0.1.2` 二进制，并针对它运行 `test/transport/relay-e2e.test.ts` 与 `test/e2e/relay.test.ts`。
 夜间定时任务会完整重跑一次 CI，并额外运行 soak 套件。
 
+### Windows 冒烟测试说明
+
+Windows 目前是 **CI 冒烟测试目标**，还不属于完整测试的运行矩阵。
+`.github/workflows/ci.yml` 中的 `check-windows` job 在 `windows-latest` 上使用
+Node.js 26，覆盖 build、typecheck、lint、脚本检查、单元/集成测试和打包检查；
+浏览器 E2E 与人工运行矩阵仍只在 Linux/macOS 上执行。剩余覆盖进度见
+[#9](https://github.com/kfxhjz/dsh-device-mesh/issues/9) 和
+[#15](https://github.com/kfxhjz/dsh-device-mesh/issues/15)。
+
+前置条件：Node.js `>=26.13.1`、npm、Git for Windows（CI 的部分 shell 片段使用
+Git Bash），以及如需调用 DSH CLI 插件命令则在 `PATH` 上安装 pnpm。在仓库根目录
+的 PowerShell 中运行：
+
+```powershell
+npm ci
+npm run build
+npm run typecheck
+npm run lint
+npm run check:scripts
+npm test
+npm pack --dry-run
+```
+
+`npm test` 覆盖 core、transport、host 与 client 的单元/集成测试；测试会自行创建
+临时 home，不依赖真实 `$DSH_HOME`、相机或网络对端。CI 还会检查
+`npm pack --dry-run` 是否列出包含 `client.js` 和 `lib/host/index.js` 在内的
+11 个文件；这些 `grep` 断言在 CI 中使用 `bash`，本地请用 Git Bash 或等价的
+PowerShell 检查。
+
+已知差异与未测试范围：
+
+- `npm run test:e2e` 和 `npm run test:ui`（DSH 实例、直连监听、relay、portal 及
+  Chrome/Firefox/WebKit）**不在 Windows 上运行**；`check-windows` 通过不等于完整
+  Windows 运行时支持。
+- 覆盖率和发布门禁只在 Ubuntu/macOS runner 上运行，不含 Windows。
+- Windows Defender/防火墙可能为直连端口 `45871` 或随机 portal 端口弹窗。只允许
+  本地回环访问，切勿公开 portal 或 relay 端口。
+- 不要把生成的 `node_modules/`、`.test/`、`.npm-cache/`、`lib/` 和 `client.js`
+  提交进仓库；依赖或源码变更后请重新 `npm run build`。
+- 如出现 Windows 专属失败，请在 issue #9 记录 Node/npm 版本与完整输出；在 E2E
+  和人工检查覆盖前不要宣称 Windows 支持。
+
 发布工作流（`.github/workflows/release.yml`）通过 `npm run release:check` 运行同一套门槛，校验 `v*`
 tag 与 `package.json` 版本一致，生成 `SHA256SUMS`，并用 `scripts/release-notes.mjs` 从 `CHANGELOG.md`
 生成发布说明后发布 tarball。

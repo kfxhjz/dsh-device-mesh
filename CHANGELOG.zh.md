@@ -21,6 +21,12 @@
   用仅含 origin 的 `Referer` 证明；同时额外签发 `SameSite=Lax` 的 `HttpOnly`
   回环 cookie。带显式 `same-site`/`cross-site` 元数据或缺少同源证明的请求仍被拒绝。
 
+### 文档（Documentation）
+
+- 在开发指南中补充 Windows 冒烟测试步骤、已知差异与未测试的运行范围，并更新
+  README/RELEASE/DESIGN 平台矩阵，区分 Windows 的 CI 构建/单测覆盖与完整测试的
+  运行时矩阵（#9、#15）。
+
 ## 0.1.18 - 2026-12-24
 
 ### 新增（Added）

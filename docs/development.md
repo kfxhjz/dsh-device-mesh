@@ -389,6 +389,52 @@ fallback any more. Both E2E jobs and the release gate run on Node 26;
 builds the pinned paseo-relay `v0.1.2` binary and runs `test/transport/relay-e2e.test.ts` plus
 `test/e2e/relay.test.ts` against it. The nightly schedule repeats the full run and also executes the soak suite.
 
+### Windows smoke-test notes
+
+Windows is currently a **CI smoke-test target**, not part of the fully tested
+runtime matrix. The `check-windows` job in `.github/workflows/ci.yml` runs on
+`windows-latest` with Node.js 26; it covers build, typecheck, lint, script
+checks, unit/integration tests and the pack check. Browser E2E and the manual
+runtime matrix remain Linux/macOS only. Track the remaining coverage in
+issues [#9](https://github.com/kfxhjz/dsh-device-mesh/issues/9) and
+[#15](https://github.com/kfxhjz/dsh-device-mesh/issues/15).
+
+Prerequisites: Node.js `>=26.13.1`, npm, Git for Windows (Git Bash is useful
+for the shell snippets CI uses), and pnpm on `PATH` if you invoke DSH CLI
+plugin commands. From PowerShell at the repository root run:
+
+```powershell
+npm ci
+npm run build
+npm run typecheck
+npm run lint
+npm run check:scripts
+npm test
+npm pack --dry-run
+```
+
+`npm test` covers core, transport, host and client unit/integration suites;
+it creates its own temporary homes and requires no real `$DSH_HOME`, camera or
+network peer. CI also checks that `npm pack --dry-run` lists 11 files including
+`client.js` and `lib/host/index.js`; those `grep` assertions run under `bash`
+in CI, so use Git Bash or equivalent PowerShell checks locally.
+
+Known differences and untested areas:
+
+- `npm run test:e2e` and `npm run test:ui` (DSH instances, direct listener,
+  relay, portal and Chrome/Firefox/WebKit) are **not run on Windows**; do not
+  treat a green `check-windows` as full Windows runtime support.
+- The coverage gate and release gate run on Ubuntu/macOS runners, not Windows.
+- Windows Defender/firewall may prompt for direct listener port `45871` or
+  random portal ports. Allow loopback/local traffic only; never expose the
+  portal or relay port publicly.
+- Keep generated `node_modules/`, `.test/`, `.npm-cache/`, `lib/` and
+  `client.js` out of commits. Re-run `npm run build` after dependency or
+  source changes.
+- If a Windows-only failure appears, record the Node/npm version and exact
+  output in issue #9; do not claim Windows support until E2E and manual checks
+  cover it.
+
 The release workflow (`.github/workflows/release.yml`) runs the same gate through `npm run release:check`,
 verifies that the `v*` tag matches `package.json`, writes `SHA256SUMS`, and publishes the tarball with release
 notes generated from `CHANGELOG.md` by `scripts/release-notes.mjs`.

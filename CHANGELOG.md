@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cookie. Requests with an explicit cross-site/same-site metadata or without a
   same-origin proof are still rejected.
 
+### Documentation
+
+- Documented Windows smoke-test steps, known differences and untested runtime
+  areas in the development guide, and updated the README/RELEASE/DESIGN
+  platform matrix to distinguish Windows CI build/unit coverage from the fully
+  tested runtime matrix (#9, #15).
+
 ## 0.1.18 - 2026-12-24
 
 ### Added

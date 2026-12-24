@@ -29,6 +29,11 @@ npm pack --dry-run     # 必须列出 11 个文件（lib/、client.js、cordis.p
 | `npm pack --dry-run` | 11 个文件，不含测试/文档/`node_modules`/密钥 |
 | `git status --short` | 为空 |
 
+Windows 另有独立的 `check-windows` CI job（build、typecheck、lint、
+`check:scripts`、单元/集成测试与打包检查）。上面的完整
+`release:check`、覆盖率、E2E 与人工矩阵在 Ubuntu/macOS 上运行；Windows 尚未
+纳入该运行时矩阵。见 `docs/zh/development.zh.md#windows-冒烟测试说明`。
+
 E2E 可选环境变量：
 
 - `DSH_CLI=/path/to/dsh` —— 默认用桌面版内置 CLI，其次 `PATH` 上的 `dsh`。
@@ -107,7 +112,9 @@ CI 会运行 Chrome、Firefox 与 WebKit。本次未验证 Safari、iOS 或浏�
 ## 5. 每次 release notes 都要重复的已知限制
 
 - 开发者预览：DSH 插件/slot/service 契约可能变化；每次 DSH 升级都要重跑本清单。
-- Windows 不在测试矩阵内；Android/iOS/鸿蒙尚无构建（主控端是 Web client bundle）。
+- Windows 目前只有 build、typecheck、lint、单元测试与打包的 CI 覆盖；浏览器
+  E2E 和人工运行时矩阵尚未测试。Android/iOS/鸿蒙尚无构建（主控端是 Web
+  client bundle）。
 - 撤销会立即关闭会话，授权过期在 30 秒清扫周期内关闭；撤销的关闭码为 `1000` 而非
   `4403`。
 - 一次性配对令牌在首次出示时即消费：被拒绝或超时后需要重新生成配对码。
