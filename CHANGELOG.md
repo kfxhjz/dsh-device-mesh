@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- Retry transient Windows `EPERM`/`EACCES` errors while acquiring or breaking
+  the state lock, preventing concurrent store openers from failing with
+  `operation not permitted`.
+
 ### Documentation
 
 - GitHub release notes are now bilingual, mirroring DeepSeek Harness: jump

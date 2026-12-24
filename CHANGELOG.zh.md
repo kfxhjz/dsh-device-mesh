@@ -9,6 +9,11 @@
 
 ## Unreleased
 
+### 修复（Fixed）
+
+- 获取或清理 state lock 时遇到 Windows 临时的 `EPERM`/`EACCES` 会按锁竞争重试，
+  避免并发 store opener 因 `operation not permitted` 失败。
+
 ### 文档（Documentation）
 
 - GitHub release notes 现在像 DeepSeek Harness 一样支持中英文：顶部的语言跳转

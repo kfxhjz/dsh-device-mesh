@@ -298,7 +298,13 @@ async function acquireStateLock(
           }
         }
       }
-      if (errorCode(error) !== 'EEXIST') throw error
+      const code = errorCode(error)
+      // Windows reports a transient EPERM/EACCES when a competing opener's
+      // lock file is being renamed or deleted; retry it like EEXIST until the
+      // normal lock deadline instead of failing the whole store open.
+      const transientWindowsContention = process.platform === 'win32'
+        && (code === 'EPERM' || code === 'EACCES')
+      if (code !== 'EEXIST' && !transientWindowsContention) throw error
       try {
         const info = await stat(lockPath)
         const ageMs = Date.now() - info.mtimeMs
