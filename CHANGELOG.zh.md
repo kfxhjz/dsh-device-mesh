@@ -14,16 +14,19 @@
 - 远端主机切换现在会在隐藏 iframe 中保留最近使用的两台远端 DSH 页面。
   A↔B 来回切换会复用各自已加载的页面，而不是重新启动远端 UI；加入第三台
   主机时淘汰最久未使用的页面；portal 能力令牌变化仍会强制重载。隐藏页面
-  不能覆盖当前可见页面的会话或侧栏布局状态。
+  不能覆盖当前可见页面的会话或侧栏布局状态；各页面的侧栏布局会在切回时
+  恢复，缓存页面的会话导航会重试到远端 shell 报告就绪。
 - 远程主机冷加载现在会在 portal 打开时即以 8 路并发预取资源清单中的不可变
   资源，浏览器请求会合并到进行中的预取，不再重复下载；portal 首次文档请求直接
-  复用清单获取时的 HTML，且 daemon cookie 预热与清单获取并行。本地冷加载从
-  661 ms 降到 455 ms（约三分之一），已接近 406 ms 的热缓存加载。
+  复用清单获取时的 HTML，且 daemon cookie 预热与清单获取并行。预取受候选数量
+  与 portal 流上限约束，计入 `activeStreams`，并在 portal 关闭或单资源超时时
+  中止。本地冷加载从 661 ms 降到 455 ms（约三分之一），已接近 406 ms 的热缓存加载。
 
 ### 修复（Fixed）
 
 - 获取或清理 state lock 时遇到 Windows 临时的 `EPERM`/`EACCES` 会按锁竞争重试，
-  避免并发 store opener 因 `operation not permitted` 失败。
+  避免并发 store opener 因 `operation not permitted` 失败。持续权限错误现在会在
+  锁超时内返回原始错误，而不会热循环。
 
 ### 文档（Documentation）
 
@@ -32,6 +35,9 @@
   限制都提供中英双语，并从两份 changelog 与两份 release 清单生成。
 - 已使用每个 tag 当时的 changelog、release 清单、平台状态与原始 tarball 校验和，
   回填 v0.1.0 到 v0.1.18 的全部旧 release；tag 与 release 资产均未修改。
+- Release note 的跳转链接改为 GitHub 实际渲染的 `user-content-…` 锚点；生成器
+  会校验参数、要求校验和，并在任一 known-limitations 小节缺失时于 tag 检查阶段
+  提前失败。
 
 ## 0.1.19 - 2026-12-24
 

@@ -173,12 +173,12 @@ daemon 侧：
   归一化到本地 authority，以满足 DSH 的同源 `/api` 围栏；响应丢弃
   `Content-Encoding`/`Content-Length`，因为 body 已解码后重新流式发送。
 
-portal 在算出资源清单 digest 后、浏览器还在获取 shell HTML 时，就会并行（最多
-8 路）预取清单中的不可变资源；浏览器请求同一资源时会等待那笔进行中的传输，
+portal 在算出资源清单 digest 后，就会并行（最多 8 路、最多 64 个候选、计入
+portal 流上限和 `activeStreams`）预取清单中的不可变资源；浏览器请求同一资源时会等待那笔进行中的传输，
 而不会重复下载。用于生成清单的 HTML 会保留给该 portal 的第一次文档导航，
 因此约 50 KB 的 shell 文档不会被取两次；daemon cookie 的预热也与清单获取并行，
 而不是串行在前。这样冷缓存首次加载不再受浏览器同源并发连接数限制，耗时接近
-热缓存加载。
+热缓存加载。portal 关闭或单个资源超时会中止预取；重连换新 manifest 后会重新启动。
 
 HTTP 的文本资源（JSON/JS/CSS）由 daemon 在过网格前 gzip；但会话历史和流式输出走
 DSH 的 `/api/remote.mux` WebSocket，HTTP gzip 覆盖不到。`ws` 的
@@ -316,7 +316,8 @@ inert，所以本地草稿与订阅不会丢失。远端 pane 可见时，控制
 A 只是隐藏（WebSocket 保持连接），不会被卸载；切回 A 会复用其已加载的文档、内存
 UI 状态和会话。加入第三台设备时淘汰最久未使用的缓存 iframe。同一设备的 portal
 origin 或能力令牌变化会重新加载对应条目；隐藏缓存页面发来的消息不能改变当前可见
-页面的会话或侧栏布局。每台设备最后活跃的 Session、工作区展开状态和镜像视图选项仍
+页面的会话或侧栏布局。远端侧栏的展开/rail 与全屏状态也按设备记忆，并在切回时恢复。
+每台设备最后活跃的 Session、工作区展开状态和镜像视图选项仍
 保存在控制端 localStorage 中，因此完整重开 portal 后也能通过 Session 深链恢复。
 
 ## 9. 平台矩阵

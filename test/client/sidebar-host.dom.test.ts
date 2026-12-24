@@ -569,6 +569,14 @@ test('remote pane strips dm-embed for external URLs and reloads when portal orig
   }
 })
 
+const markPaneReady = (frame: HTMLIFrameElement, origin: string): void => {
+  window.dispatchEvent(new window.MessageEvent('message', {
+    data: { source: 'dsh-device-mesh-remote-embed', kind: 'sidebar-layout', expanded: true, fullscreen: false },
+    source: frame.contentWindow as unknown as Window,
+    origin,
+  }))
+}
+
 test('keeps two remote pane pages and reuses a cached device on switch back', () => {
   setupDom()
   document.body.innerHTML = '<div class="shell_centerCol"></div>'
@@ -583,11 +591,13 @@ test('keeps two remote pane pages and reuses a cached device on switch back', ()
     const aFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
     assert.ok(aFrame)
     aFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    markPaneReady(aFrame, 'http://127.0.0.1:41111')
     assert.equal(showRemotePane('dm_b', 'Beta', bUrl, 'sb'), true)
     const bFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
     assert.ok(bFrame)
     assert.notEqual(bFrame, aFrame, 'a new device gets its own iframe')
     bFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    markPaneReady(bFrame, 'http://127.0.0.1:42222')
     assert.equal(frames().length, 2)
     assert.equal(aFrame.hidden, true)
     assert.equal(aFrame.className, 'dm-remote-pane-frame-cached')
@@ -622,10 +632,12 @@ test('invalidates a cached page when its portal capability changes', () => {
     const aFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
     assert.ok(aFrame)
     aFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    markPaneReady(aFrame, 'http://127.0.0.1:41111')
     showRemotePane('dm_b', 'Beta', 'http://127.0.0.1:42222/?token=b1', 'sb')
     const bFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
     assert.ok(bFrame)
     bFrame.dispatchEvent(new window.Event('load') as unknown as Event)
+    markPaneReady(bFrame, 'http://127.0.0.1:42222')
 
     const reopenedUrl = 'http://127.0.0.1:41111/?token=a2'
     assert.equal(showRemotePane('dm_a', 'Alpha', reopenedUrl, 'sa'), true)
@@ -670,6 +682,63 @@ test('isolates session reports from hidden cached remote pages', () => {
     assert.equal(document.querySelector('iframe.dm-remote-pane-frame'), aFrame)
     assert.equal(remotePaneSession(), 'sa-updated', 'switching back restores the cached page session')
   } finally {
+    disposeRemotePane()
+  }
+})
+
+test('restores each cached remote page sidebar layout after switching hosts', async () => {
+  setupDom()
+  const state = JSON.parse(JSON.stringify(STATE)) as {
+    devices: Array<Record<string, unknown>>
+  } & Record<string, unknown>
+  state.devices.push({ ...state.devices[0], deviceId: 'dm_remote_b', name: 'Studio B' })
+  setGlobal('fetch', async () => ({
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    json: async () => ({ ok: true, value: state }),
+  }))
+  await refreshMeshState()
+  setSelectedHost('dm_remote')
+  document.body.innerHTML = '<div id="root"><div class="native-root"><div class="x_newSessionRow"></div><div class="sectionHeader">Workspaces</div></div><div class="x_centerCol"></div></div>'
+  const teardown = mountSidebarHost({
+    t: (key: string) => key,
+    openDevices: () => {},
+    openPortal: () => {},
+    connectDevice: () => {},
+  })
+  const layout = (frame: HTMLIFrameElement, origin: string, expanded: boolean): void => {
+    window.dispatchEvent(new window.MessageEvent('message', {
+      data: { source: 'dsh-device-mesh-remote-embed', kind: 'sidebar-layout', expanded, fullscreen: false },
+      source: frame.contentWindow as unknown as Window,
+      origin,
+    }))
+  }
+  try {
+    const bar = document.querySelector<HTMLElement>('[data-device-mesh-host-bar]')
+    assert.ok(bar)
+    assert.equal(showRemotePane('dm_remote', 'Studio A', 'http://127.0.0.1:41111/?token=a1'), true)
+    const frameA = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(frameA)
+    layout(frameA, 'http://127.0.0.1:41111', false)
+    assert.equal(bar.classList.contains('dm-host-context-rail'), true)
+
+    setSelectedHost('dm_remote_b')
+    assert.equal(showRemotePane('dm_remote_b', 'Studio B', 'http://127.0.0.1:42222/?token=b1'), true)
+    const frameB = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
+    assert.ok(frameB)
+    layout(frameB, 'http://127.0.0.1:42222', true)
+    assert.equal(bar.classList.contains('dm-host-context-rail'), false)
+
+    setSelectedHost('dm_remote')
+    assert.equal(showRemotePane('dm_remote', 'Studio A', 'http://127.0.0.1:41111/?token=a1'), true)
+    assert.equal(bar.classList.contains('dm-host-context-rail'), true, 'A collapsed layout must be restored')
+
+    setSelectedHost('dm_remote_b')
+    assert.equal(showRemotePane('dm_remote_b', 'Studio B', 'http://127.0.0.1:42222/?token=b1'), true)
+    assert.equal(bar.classList.contains('dm-host-context-rail'), false, 'B expanded layout must be restored')
+  } finally {
+    teardown()
     disposeRemotePane()
   }
 })

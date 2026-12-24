@@ -61,6 +61,8 @@ const DEFAULT_MAX_CONCURRENT_STREAMS = 32
 
 /** Parallel background asset downloads warmed as soon as the remote HTML loads. */
 const ASSET_PREFETCH_CONCURRENCY = 8
+const MAX_ASSET_PREFETCH_CANDIDATES = 64
+const ASSET_PREFETCH_TIMEOUT_MS = 30_000
 
 /** Hard cap on local HTTP/WebSocket connections held by one portal. */
 const PORTAL_MAX_CONNECTIONS = 256
@@ -525,6 +527,9 @@ export class PortalController {
   private assetPrefetchStarted = false
   private assetPrefetchActive = 0
   private readonly assetPrefetchWaiters: Array<() => void> = []
+  private readonly prefetchCapacityWaiters: Array<() => void> = []
+  private readonly lifecycle = new AbortController()
+  private readonly assetPrefetchConcurrency: number
   private initialHtml: {
     readonly manifest: string
     readonly status: number
@@ -540,6 +545,9 @@ export class PortalController {
     this.requestedPort = options.port ?? 0
     this.maxBodyBytes = options.maxBodyBytes ?? PORTAL_MAX_BODY_BYTES
     this.maxConcurrentStreams = options.maxConcurrentStreams ?? DEFAULT_MAX_CONCURRENT_STREAMS
+    this.assetPrefetchConcurrency = this.maxConcurrentStreams > 1
+      ? Math.max(1, Math.min(ASSET_PREFETCH_CONCURRENCY, this.maxConcurrentStreams - 1))
+      : 0
     this.idleTimeoutMs = options.idleTimeoutMs ?? PORTAL_IDLE_TIMEOUT_MS
     this.now = options.now ?? Date.now
     this.onCloseCallback = options.onClose
@@ -622,6 +630,9 @@ export class PortalController {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.lifecycle.abort()
+    for (const wake of this.assetPrefetchWaiters.splice(0)) wake()
+    for (const wake of this.prefetchCapacityWaiters.splice(0)) wake()
     if (this.idleTimer !== undefined) clearInterval(this.idleTimer)
     for (const client of this.clients) {
       try {
@@ -723,7 +734,9 @@ export class PortalController {
     if (this.closed) return
     this.session = session
     this.touch()
-    void this.loadAssetManifest().catch(() => undefined)
+    void this.loadAssetManifest()
+      .then(() => { if (!this.closed) this.startAssetPrefetch() })
+      .catch(() => undefined)
   }
 
   private touch(): void {
@@ -1114,7 +1127,10 @@ export class PortalController {
         response.destroy()
       }
     } finally {
-      if (counted) this.activeStreams = Math.max(0, this.activeStreams - 1)
+      if (counted) {
+        this.activeStreams = Math.max(0, this.activeStreams - 1)
+        this.prefetchCapacityWaiters.shift()?.()
+      }
       this.touch()
     }
   }
@@ -1188,25 +1204,38 @@ export class PortalController {
       } catch {
         return []
       }
-    })
+    }).slice(0, MAX_ASSET_PREFETCH_CANDIDATES)
+    this.assetPrefetchStarted = false
   }
 
   private assetCacheKey(manifest: string, pathname: string, search: string): string {
     return `${manifest}\u0000${pathname}\u0000${search}`
   }
 
-  private async acquireAssetPrefetchSlot(): Promise<void> {
-    if (this.assetPrefetchActive < ASSET_PREFETCH_CONCURRENCY) {
-      this.assetPrefetchActive += 1
-      return
+  private async acquireAssetPrefetchSlot(): Promise<boolean> {
+    if (this.assetPrefetchConcurrency <= 0 || this.lifecycle.signal.aborted) return false
+    while (this.assetPrefetchActive >= this.assetPrefetchConcurrency && !this.lifecycle.signal.aborted) {
+      await new Promise<void>((resolve) => { this.assetPrefetchWaiters.push(resolve) })
     }
-    await new Promise<void>((resolve) => { this.assetPrefetchWaiters.push(resolve) })
+    if (this.lifecycle.signal.aborted) return false
     this.assetPrefetchActive += 1
+    while (this.activeStreams >= this.maxConcurrentStreams && !this.lifecycle.signal.aborted) {
+      await new Promise<void>((resolve) => { this.prefetchCapacityWaiters.push(resolve) })
+    }
+    if (this.lifecycle.signal.aborted) {
+      this.assetPrefetchActive = Math.max(0, this.assetPrefetchActive - 1)
+      this.assetPrefetchWaiters.shift()?.()
+      return false
+    }
+    this.activeStreams += 1
+    return true
   }
 
   private releaseAssetPrefetchSlot(): void {
+    this.activeStreams = Math.max(0, this.activeStreams - 1)
     this.assetPrefetchActive = Math.max(0, this.assetPrefetchActive - 1)
     this.assetPrefetchWaiters.shift()?.()
+    this.prefetchCapacityWaiters.shift()?.()
   }
 
   private writeCachedAsset(response: ServerResponse, cached: CachedAsset): void {
@@ -1234,7 +1263,7 @@ export class PortalController {
     const cache = this.cache
     const manifest = this.assetManifestKey
     if (cache === undefined || manifest === undefined || this.assetPrefetchStarted
-      || this.assetPrefetchUrls.length === 0) return
+      || this.assetPrefetchUrls.length === 0 || this.assetPrefetchConcurrency <= 0) return
     this.assetPrefetchStarted = true
     for (const asset of this.assetPrefetchUrls) {
       const key = this.assetCacheKey(manifest, asset.pathname, asset.search)
@@ -1253,15 +1282,20 @@ export class PortalController {
     search: string,
   ): Promise<void> {
     if (await cache.get(this.deviceId, manifest, pathname, search) !== undefined) return
-    await this.acquireAssetPrefetchSlot()
+    if (!await this.acquireAssetPrefetchSlot()) return
+    const timeout = new AbortController()
+    const timer = setTimeout(() => { timeout.abort() }, ASSET_PREFETCH_TIMEOUT_MS)
+    timer.unref?.()
     try {
-      if (this.closed) return
+      if (this.closed || this.lifecycle.signal.aborted) return
+      const signal = AbortSignal.any([this.lifecycle.signal, timeout.signal])
       const exchange = await this.proxyAsset({
         method: 'GET',
         path: `${pathname}${search}`,
         headers: { accept: '*/*' },
-      }, EMPTY_BODY)
+      }, EMPTY_BODY, signal)
       if (exchange.status !== 200 || exchange.bytes === undefined) return
+      if (signal.aborted) return
       const headers = sanitizeControllerResponseHeaders(exchange.headers)
       await cache.put(
         this.deviceId,
@@ -1273,6 +1307,7 @@ export class PortalController {
         headers['content-encoding'],
       )
     } finally {
+      clearTimeout(timer)
       this.releaseAssetPrefetchSlot()
     }
   }
@@ -1293,6 +1328,7 @@ export class PortalController {
   private async proxyAsset(
     params: Omit<PortalHttpParams, 'streamId'>,
     body: ChunkStream,
+    signal: AbortSignal = this.lifecycle.signal,
   ): Promise<{
     readonly status: number
     readonly headers: Record<string, string>
@@ -1302,14 +1338,26 @@ export class PortalController {
     const limit = 12 * 1024 * 1024
     let lastError: unknown
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (signal.aborted) {
+        throw new MeshRpcError('portal/upstream-error', 'portal request was cancelled')
+      }
       // A dropped relay link spends a few seconds reconnecting; wait for that
       // reconnect instead of failing the page load with "session closed".
       if (!this.session.open) await this.waitForOpenSession(
         attempt > 0 ? ASSET_RETRY_WAIT_MS : ASSET_FIRST_WAIT_MS,
       )
       try {
+        if (signal.aborted) throw new MeshRpcError('portal/upstream-error', 'portal request was cancelled')
         if (!this.session.open) throw new MeshRpcError('mesh/internal', 'device session is reconnecting')
         const exchange = await this.session.http(params, body)
+        if (signal.aborted) {
+          try {
+            await exchange.body[Symbol.asyncIterator]().return?.(undefined)
+          } catch {
+            // The stream may already be closed.
+          }
+          throw new MeshRpcError('portal/upstream-error', 'portal request was cancelled')
+        }
         if (params.method === 'HEAD') {
           return { status: exchange.status, headers: exchange.headers, bytes: new Uint8Array(0) }
         }
@@ -1321,12 +1369,25 @@ export class PortalController {
         }
         const chunks: Uint8Array[] = []
         let total = 0
-        for await (const chunk of exchange.body) {
-          total += chunk.byteLength
-          if (total > limit) {
-            throw new MeshRpcError('portal/upstream-error', 'portal asset exceeds the buffer limit')
+        const iterator = exchange.body[Symbol.asyncIterator]()
+        try {
+          for (;;) {
+            const next = await nextChunkWithAbort(iterator, signal)
+            if (next.done === true) break
+            total += next.value.byteLength
+            if (total > limit) {
+              throw new MeshRpcError('portal/upstream-error', 'portal asset exceeds the buffer limit')
+            }
+            chunks.push(next.value)
           }
-          chunks.push(chunk)
+        } catch (error) {
+          try {
+            const closed = iterator.return?.()
+            if (closed !== undefined) void closed.catch(() => undefined)
+          } catch {
+            // The body source may already be destroyed.
+          }
+          throw error
         }
         return {
           status: exchange.status,
@@ -1338,7 +1399,8 @@ export class PortalController {
         // Only a dead session is worth retrying: a 404 or an upstream error
         // would answer the same way, and the controller's request budget is
         // spent on a browser that already timed out.
-        if (attempt >= 2 || !sessionLost(error) || !await this.waitForOpenSession(ASSET_RETRY_WAIT_MS)) break
+        if (signal.aborted || attempt >= 2 || !sessionLost(error)
+          || !await this.waitForOpenSession(ASSET_RETRY_WAIT_MS)) break
       }
     }
     throw lastError
@@ -1358,6 +1420,7 @@ export class PortalController {
       if (!counted) return
       counted = false
       this.activeStreams = Math.max(0, this.activeStreams - 1)
+      this.prefetchCapacityWaiters.shift()?.()
     }
     const abortExchange = (reason: string): void => {
       const current = exchange
@@ -1677,6 +1740,33 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | unde
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+/** Wait for the next body chunk, but wake immediately when the portal or a prefetch times out. */
+function nextChunkWithAbort(
+  iterator: AsyncIterator<Uint8Array>,
+  signal: AbortSignal,
+): Promise<IteratorResult<Uint8Array>> {
+  if (signal.aborted) {
+    return Promise.reject(new MeshRpcError('portal/upstream-error', 'portal request was cancelled'))
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      signal.removeEventListener('abort', onAbort)
+      reject(new MeshRpcError('portal/upstream-error', 'portal request was cancelled'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    iterator.next().then(
+      (next) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(next)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      },
+    )
+  })
 }
 
 /**

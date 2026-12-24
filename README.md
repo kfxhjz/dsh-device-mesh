@@ -346,6 +346,12 @@ the pending request automatically.
   management live.
 - GUI assets are content-addressed and cached under `$DSH_HOME/device-mesh/portal-cache`;
   reopening the same remote build skips the multi-megabyte plugin download.
+- The remote pane keeps the two most-recently-used device pages alive in hidden
+  iframes, so switching back reuses the loaded remote UI. Those hidden pages
+  keep their portal WebSocket attached: their portal does not idle-close and
+  latency-driven route switching for them remains deferred until they are
+  evicted by a third host, released from the Devices panel, or the controller
+  tab closes.
 - The portal is owner-level control of the peer. Anyone who can reach that
   browser tab can operate the remote DSH. Close the tab when you are done; an
   idle portal closes after 30 minutes by default.

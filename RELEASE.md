@@ -150,6 +150,11 @@ Safari, iOS and minimum browser versions were not tested.
   close unused portal tabs. The remote UI also runs in the portal's loopback origin
   and can reach other loopback services (DSH's `/api` Origin fence protects the DSH
   API, other services may not be defended).
+- The remote pane caches the two most-recently-used device pages in hidden
+  iframes. Their portal WebSockets stay attached, so those portals do not
+  idle-close and latency-driven route switching for them stays deferred until
+  the page is evicted by a third host, released from the Devices panel, or the
+  controller tab closes.
 - Remote workspace listings are capped at 100 workspaces / 200 sessions and are
   marked truncated when trimmed; large profiles should use the remote UI directly.
 - The controller waits up to ~5.5 minutes for pairing approval (longer than the

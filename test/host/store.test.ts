@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
@@ -8,6 +8,7 @@ import type { PeerRecord } from '../../src/shared/protocol.ts'
 import { fromBase64Url, toBase64Url } from '../../src/shared/protocol.ts'
 import {
   MeshStore,
+  acquireStateLock,
   atomicWriteFile,
   createDeviceIdentity,
   deriveDeviceId,
@@ -359,6 +360,32 @@ describe('store: cross-process state lock recovery', () => {
       )
       assert.equal(JSON.parse(await readFile(lock, 'utf8')).pid, process.pid)
     } finally {
+      await temp.cleanup()
+    }
+  })
+
+  it('fails with the original permission error instead of hot-looping on persistent Windows EPERM', {
+    skip: !POSIX || (typeof process.getuid === 'function' && process.getuid() === 0)
+      ? 'needs POSIX non-root permission enforcement'
+      : false,
+  }, async () => {
+    const temp = await makeTempDir()
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    try {
+      await chmod(temp.dir, 0o500)
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+      const startedAt = Date.now()
+      await assert.rejects(
+        () => acquireStateLock(join(temp.dir, '.state.lock'), 300, 15_000),
+        (error: unknown) => {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code
+          return code === 'EACCES' || code === 'EPERM'
+        },
+      )
+      assert.ok(Date.now() - startedAt < 1_500, 'the lock timeout must bound persistent permission retries')
+    } finally {
+      if (platform !== undefined) Object.defineProperty(process, 'platform', platform)
+      await chmod(temp.dir, 0o700).catch(() => undefined)
       await temp.cleanup()
     }
   })

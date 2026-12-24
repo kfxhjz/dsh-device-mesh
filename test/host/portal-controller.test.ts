@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -508,6 +508,92 @@ describe('portal-controller: capability token and cookie', () => {
       } finally {
         await portal.close()
       }
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('counts prefetched asset transfers against maxConcurrentStreams', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'dm-portal-prefetch-limit-'))
+    const html = '<html><head><script src="/assets/limit-a.js"></script><script src="/assets/limit-b.js"></script></head></html>'
+    try {
+      const session = new FakeMeshSession({
+        http: async (params) => {
+          if (params.path === '/') {
+            return {
+              streamId: 1,
+              status: 200,
+              headers: { 'content-type': 'text/html; charset=utf-8' },
+              body: streamOf(html),
+            }
+          }
+          await new Promise(resolve => setTimeout(resolve, 30))
+          return {
+            streamId: 1,
+            status: 200,
+            headers: { 'content-type': 'text/javascript; charset=utf-8' },
+            body: streamOf('prefetch-limit-body'),
+          }
+        },
+      })
+      const portal = await PortalController.open({
+        session,
+        deviceId: 'dm_prefetch_limit_device',
+        token: 'prefetch-limit-token',
+        idleTimeoutMs: 60_000,
+        maxConcurrentStreams: 2,
+        cacheDir,
+      })
+      try {
+        await waitFor(() => session.httpExchanges.some(exchange => exchange.params.path.startsWith('/assets/')))
+        assert.ok(portal.status().activeStreams >= 1, 'prefetch streams must be visible in portal status')
+        assert.ok(portal.status().activeStreams <= 2, 'prefetch must honor the portal stream limit')
+        await waitFor(() => portal.status().activeStreams === 0)
+      } finally {
+        await portal.close()
+      }
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('aborts in-flight prefetch when the portal closes without writing a cache entry', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'dm-portal-prefetch-abort-'))
+    const html = '<html><head><script src="/assets/hang.js"></script></head></html>'
+    try {
+      const session = new FakeMeshSession({
+        http: async (params) => {
+          if (params.path === '/') {
+            return {
+              streamId: 1,
+              status: 200,
+              headers: { 'content-type': 'text/html; charset=utf-8' },
+              body: streamOf(html),
+            }
+          }
+          return {
+            streamId: 1,
+            status: 200,
+            headers: { 'content-type': 'text/javascript; charset=utf-8' },
+            body: (async function* () {
+              yield new Uint8Array([1])
+              await new Promise(() => {})
+            })(),
+          }
+        },
+      })
+      const portal = await PortalController.open({
+        session,
+        deviceId: 'dm_prefetch_abort_device',
+        token: 'prefetch-abort-token',
+        idleTimeoutMs: 60_000,
+        cacheDir,
+      })
+      await waitFor(() => session.httpExchanges.some(exchange => exchange.params.path === '/assets/hang.js'))
+      await portal.close()
+      await new Promise(resolve => setTimeout(resolve, 50))
+      assert.equal(portal.status().activeStreams, 0, 'closing the portal must release prefetch stream slots')
+      assert.deepEqual(await readdir(cacheDir), [], 'an aborted prefetch must not write a cache entry')
     } finally {
       await rm(cacheDir, { recursive: true, force: true })
     }

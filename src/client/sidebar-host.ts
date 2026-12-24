@@ -12,7 +12,13 @@
  */
 import { getMeshSnapshot, meshApi, refreshMeshState, subscribeMesh } from './api.js'
 import { remoteRefreshDue } from './remote-status.js'
-import { REMOTE_PANE_VISIBILITY_EVENT, hideRemotePane, remotePaneDevice, remotePaneSession } from './remote-pane.js'
+import {
+  REMOTE_PANE_VISIBILITY_EVENT,
+  hideRemotePane,
+  remotePaneDevice,
+  remotePaneDeviceForMessage,
+  remotePaneSession,
+} from './remote-pane.js'
 import { getSelectedHost, requestAddHost, setSelectedHost, subscribeHost } from './host-store.js'
 import type { DevicePlatform, MeshDeviceView, MeshRouteView, WorkspaceSummary } from '../shared/protocol.js'
 import type { RemoteNewSessionRequest, RemotePaneAction, RemotePaneActionRequest, Translate } from './types.js'
@@ -356,6 +362,7 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   let remoteHost: string | null = null
   let remoteSidebarExpanded = true
   let remoteFullscreenPanel = false
+  const remoteSidebarLayout = new Map<string, { readonly expanded: boolean; readonly fullscreen: boolean }>()
   let remoteRequestedFor: string | null = null
   let lastRemoteRefreshAt = 0
   let remoteRefreshing = false
@@ -1745,6 +1752,9 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
     const previous = remoteHost
     remoteHost = device === undefined ? null : device.deviceId
     if (remoteHost !== previous) {
+      const savedLayout = remoteHost === null ? undefined : remoteSidebarLayout.get(remoteHost)
+      remoteSidebarExpanded = savedLayout?.expanded ?? true
+      remoteFullscreenPanel = savedLayout?.fullscreen ?? false
       contextOpenFor = null
       portalSeenFor = null
       portalRetryAttempt = 0
@@ -2075,17 +2085,10 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
   const onRemotePaneVisibility = (): void => { renderAll() }
   window.addEventListener(REMOTE_PANE_VISIBILITY_EVENT, onRemotePaneVisibility)
   const onRemoteSidebarLayout = (event: MessageEvent): void => {
-    // Only the visible embedded remote document may control its host strip.
-    // The iframe is kept across host switches, so its layout state is not
-    // reset on remoteHost changes; that keeps a collapsed A → This device → A
-    // round trip consistent without a reload.
-    const remoteFrame = document.querySelector<HTMLIFrameElement>('iframe.dm-remote-pane-frame')
-    if (remoteFrame === null || event.source !== remoteFrame.contentWindow) return
-    try {
-      if (event.origin !== new URL(remoteFrame.src).origin) return
-    } catch {
-      return
-    }
+    // Cached remote pages keep reporting their layout while hidden. Store it
+    // per device, but only the visible page may control the host strip.
+    const layoutDevice = remotePaneDeviceForMessage(event.source as Window | null, event.origin)
+    if (layoutDevice === null) return
     const data = event.data as unknown
     if (typeof data !== 'object' || data === null) return
     const message = data as { source?: unknown; kind?: unknown; expanded?: unknown; fullscreen?: unknown }
@@ -2093,6 +2096,8 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       || message.kind !== 'sidebar-layout'
       || typeof message.expanded !== 'boolean') return
     const fullscreen = message.fullscreen === true
+    remoteSidebarLayout.set(layoutDevice, { expanded: message.expanded, fullscreen })
+    if (layoutDevice !== remoteHost) return
     if (remoteSidebarExpanded === message.expanded && remoteFullscreenPanel === fullscreen) return
     remoteSidebarExpanded = message.expanded
     remoteFullscreenPanel = fullscreen

@@ -305,7 +305,9 @@ instead of unloading it; switching back reuses A's loaded document, in-memory
 UI state and session. Adding a third device evicts the least-recently-used
 cached iframe. A changed portal origin or capability token for the same device
 reloads that entry, and messages from a hidden cached page cannot change the
-visible page's session or sidebar layout. The last active session, workspace
+visible page's session or sidebar layout. The remote sidebar's expanded/rail
+and fullscreen state is remembered per device and restored when switching
+back. The last active session, workspace
 expansion and mirror view options remain remembered per device in the
 controller's localStorage, so the session deep link also survives a full portal
 reopen.
@@ -327,14 +329,16 @@ entry misses and the new build is downloaded. This removes the repeated ~7 MB
 transfer without ever mixing two remote builds.
 
 Immediately after the manifest digest is computed, the controller starts a
-bounded (8-way) background prefetch of its immutable assets. The browser's
+bounded (8-way, at most 64 candidates, within the portal stream limit and
+`activeStreams` accounting) background prefetch of its immutable assets. The browser's
 requests for an asset already being prefetched wait on that same transfer
 instead of downloading it twice. The HTML fetched for the manifest is also kept
 for the portal's first document navigation, avoiding a second fetch of the
 ~50 KB shell document, and the daemon cookie warm-up runs in parallel with the
 manifest fetch rather than before it. A cold first load therefore avoids the
 browser's small per-origin connection limit on the asset burst and lands close
-to a warm-cache load.
+to a warm-cache load. Prefetch stops on portal close or a per-asset timeout;
+prefetches for a new manifest after reconnect start again.
 
 Text assets are gzip-compressed by the daemon before crossing the Mesh/relay
 (the upstream fetch uses `identity`); a ~7 MB plugin bundle becomes roughly

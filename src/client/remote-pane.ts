@@ -56,6 +56,7 @@ interface PaneEntry {
   origin: string | null
   identity: string | null
   loaded: boolean
+  ready: boolean
   activeSession: string | null
 }
 
@@ -194,6 +195,7 @@ function createEntry(deviceId: string): PaneEntry {
     origin: null,
     identity: null,
     loaded: false,
+    ready: false,
     activeSession: null,
   }
   frame.addEventListener('load', () => {
@@ -411,7 +413,10 @@ function mount(): boolean {
     reloadButton = h('button', { class: 'dm-remote-pane-btn', type: 'button' }, paneStrings.reload)
     reloadButton.addEventListener('click', () => {
       if (iframe === null) return
-      if (currentEntry !== null) currentEntry.loaded = false
+      if (currentEntry !== null) {
+        currentEntry.loaded = false
+        currentEntry.ready = false
+      }
       if (loadingNode !== null) {
         loadingNode.hidden = false
         loadingNode.textContent = paneStrings.loading
@@ -446,6 +451,11 @@ function mount(): boolean {
         sessionId?: unknown
         message?: unknown
       } | null
+      if (data?.source === 'dsh-device-mesh-remote-embed') {
+        entry.ready = true
+        return
+      }
+      if (data?.source === 'dsh-device-mesh-remote') entry.ready = true
       if (data?.source === 'dsh-device-mesh-remote' && data.kind === 'session-changed'
         && typeof data.sessionId === 'string' && data.sessionId.length > 0) {
         entry.activeSession = data.sessionId
@@ -519,6 +529,7 @@ export function showRemotePane(
     && entry.origin === nextOrigin
     && entry.identity !== null
     && entry.identity === nextIdentity
+    && (!entry.loaded || entry.ready)
   titleNode.textContent = deviceName
   if (samePage) {
     syncActiveEntry(entry)
@@ -541,8 +552,8 @@ export function showRemotePane(
       if (sessionId !== undefined && sessionId.length > 0) {
         for (const timer of sessionTimers) clearTimeout(timer)
         sessionTimers = []
-        if (entry.loaded) postOpenSession(entry.iframe, entry.origin, sessionId)
-        else pendingSession = sessionId
+        pendingSession = sessionId
+        if (entry.loaded && entry.ready) scheduleSessionMessages()
       }
     }
     if (loadingNode !== null) {
@@ -564,6 +575,7 @@ export function showRemotePane(
     entry.origin = nextOrigin
     entry.identity = nextIdentity
     entry.loaded = false
+    entry.ready = false
     entry.activeSession = null
     syncActiveEntry(entry)
     entry.iframe.hidden = false
@@ -643,6 +655,15 @@ export function disposeRemotePane(): void {
 /** The device currently shown in the pane, if any. */
 export function remotePaneDevice(): string | null {
   return root !== null && root.hidden === false ? currentDeviceId : null
+}
+
+/** Device owning a message source, including hidden cached pages (origin-checked). */
+export function remotePaneDeviceForMessage(source: Window | null | undefined, origin: string): string | null {
+  for (const entry of entries.values()) {
+    if (entry.iframe.contentWindow === source
+      && (entry.origin === null || entry.origin === origin)) return entry.deviceId
+  }
+  return null
 }
 
 /** Session the embedded remote shell currently shows, if reported. */

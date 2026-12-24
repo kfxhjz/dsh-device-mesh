@@ -256,13 +256,14 @@ async function readLockPid(lockPath: string): Promise<number | undefined> {
  * @param staleMs - age after which an abandoned lock is broken.
  * @returns release function.
  */
-async function acquireStateLock(
+export async function acquireStateLock(
   lockPath: string,
   timeoutMs: number,
   staleMs: number,
 ): Promise<() => Promise<void>> {
   const deadline = Date.now() + timeoutMs
   const hardStaleMs = Math.max(staleMs * 4, 60_000)
+  let transientOpenFailures = 0
   for (;;) {
     let handle: FileHandle | undefined
     try {
@@ -305,6 +306,23 @@ async function acquireStateLock(
       const transientWindowsContention = process.platform === 'win32'
         && (code === 'EPERM' || code === 'EACCES')
       if (code !== 'EEXIST' && !transientWindowsContention) throw error
+      if (transientWindowsContention) {
+        // A pending rename/delete leaves the file stat-able briefly. If the
+        // lock is absent, a permission error is much more likely to be a real
+        // directory/ACL failure; allow only a couple of races, then surface it.
+        const exists = await stat(lockPath).then(() => true, () => false)
+        if (!exists) {
+          transientOpenFailures += 1
+          if (transientOpenFailures > 2) throw error
+        } else {
+          transientOpenFailures = 0
+        }
+      }
+      const throwIfExpired = (): void => {
+        if (Date.now() < deadline) return
+        if (transientWindowsContention) throw error
+        throw new Error('device-mesh: timed out waiting for the state lock')
+      }
       try {
         const info = await stat(lockPath)
         const ageMs = Date.now() - info.mtimeMs
@@ -313,7 +331,10 @@ async function acquireStateLock(
         // freshly created zero-byte lock from a competing winner is never
         // misidentified as an abandoned lock.
         const latest = await stat(lockPath)
-        if (latest.ino !== info.ino || latest.mtimeMs !== info.mtimeMs) continue
+        if (latest.ino !== info.ino || latest.mtimeMs !== info.mtimeMs) {
+          throwIfExpired()
+          continue
+        }
         // A lock naming a dead local process is abandoned immediately, even if
         // its mtime is fresh: that is the normal shape right after DSH is
         // restarted and the previous owner could not run its cleanup. A file
@@ -322,14 +343,17 @@ async function acquireStateLock(
         const ownerDead = ownerPid !== undefined && !isLocalPidAlive(ownerPid)
         const unknownOwnerStale = ownerPid === undefined && ageMs > staleMs
         if (ownerDead || unknownOwnerStale || ageMs > hardStaleMs) {
-          if (await tryBreakStaleLock(lockPath, staleMs, hardStaleMs)) continue
+          if (await tryBreakStaleLock(lockPath, staleMs, hardStaleMs)) {
+            throwIfExpired()
+            continue
+          }
         }
       } catch {
+        throwIfExpired()
+        await delay(8 + Math.floor(Math.random() * 20))
         continue
       }
-      if (Date.now() >= deadline) {
-        throw new Error('device-mesh: timed out waiting for the state lock')
-      }
+      throwIfExpired()
       await delay(8 + Math.floor(Math.random() * 20))
     }
   }

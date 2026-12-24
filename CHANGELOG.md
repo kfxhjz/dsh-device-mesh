@@ -15,19 +15,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   alive in hidden iframes. A↔B switching reuses each loaded page instead of
   restarting it; adding a third host evicts the least-recently-used page, and
   a changed portal capability token still forces a reload. Hidden pages cannot
-  overwrite the visible page's session or sidebar-layout state.
+  overwrite the visible page's session or sidebar-layout state; each page's
+  own layout is restored when switching back, and cached session navigation is
+  retried until the remote shell reports readiness.
 - Cold remote-host loads now start an 8-way prefetch of manifest assets as soon
   as the portal opens, coalesce browser requests onto in-flight prefetches,
   reuse the manifest HTML for the first portal document request, and run the
-  daemon cookie warm-up in parallel with the manifest fetch. Local cold load
-  fell by about a third (661 ms → 455 ms) and is now close to the 406 ms
-  warm-cache load.
+  daemon cookie warm-up in parallel with the manifest fetch. Prefetch is
+  bounded by candidate count and the portal stream limit, counts against
+  `activeStreams`, and is aborted on portal close or per-asset timeout. Local
+  cold load fell by about a third (661 ms → 455 ms) and is now close to the
+  406 ms warm-cache load.
 
 ### Fixed
 
 - Retry transient Windows `EPERM`/`EACCES` errors while acquiring or breaking
   the state lock, preventing concurrent store openers from failing with
-  `operation not permitted`.
+  `operation not permitted`. Persistent permission errors now fail within the
+  lock timeout with the original error instead of hot-looping.
 
 ### Documentation
 
@@ -38,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Backfilled all older releases from v0.1.0 through v0.1.18 using each tag's
   own changelog, release checklist, platform status and original tarball
   checksum; tags and release assets were not modified.
+- Release-note jump links target GitHub's rendered `user-content-…` anchors,
+  and release-note generation validates its arguments, requires a checksum,
+  and fails tag checks early when either known-limitations section is missing.
 
 ## 0.1.19 - 2026-12-24
 

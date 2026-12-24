@@ -28,6 +28,21 @@ if (typeof tag === 'string' && tag.length > 0 && tag !== `v${version}`) {
   console.error(`release tag ${tag} does not match package.json version v${version}`)
   process.exit(1)
 }
+const args = process.argv.slice(2)
+for (let index = 0; index < args.length; index += 1) {
+  const argument = args[index]
+  if (argument === '--check-tag') continue
+  if (argument === '--tarball' || argument === '--sha256') {
+    index += 1
+    if (args[index] === undefined) {
+      console.error(`${argument} needs a value`)
+      process.exit(1)
+    }
+    continue
+  }
+  console.error(`unknown argument: ${argument}`)
+  process.exit(1)
+}
 
 /** Slice a `## <heading>` section up to the next level-two heading. */
 function levelTwoSection(lines, start) {
@@ -76,7 +91,11 @@ if (checkTagOnly) {
     console.error(`CHANGELOG.zh.md has no "## ${version} - <date>" section`)
     process.exit(1)
   }
-  process.stdout.write(`release tag v${version} matches package.json; English and Chinese changelog and RELEASE sections are present\n`)
+  if (knownLimitationsEn === '' || knownLimitationsZh === '') {
+    console.error('RELEASE.md and RELEASE.zh.md must both have their §5 known-limitations section')
+    process.exit(1)
+  }
+  process.stdout.write(`release tag v${version} matches package.json; English and Chinese changelog and RELEASE known-limitations sections are present\n`)
   process.exit(0)
 }
 if (section === '' || sectionZh === '') {
@@ -113,18 +132,22 @@ if (tarballFlag !== -1) {
   }
   checksum = value.toLowerCase()
 }
+if (checksum === '') {
+  console.error('provide --tarball <path> or --sha256 <hex> when generating release notes')
+  process.exit(1)
+}
 
 const checksumLine = checksum === '' ? '' : `**SHA-256:** \`${checksum}\`\n\n`
 const anchor = `v${version}`
 // Keep historical release notes faithful when backfilling from older tags:
 // only newer release checklists mention the Windows CI smoke-test job.
 const windowsLineEn = releaseEn.includes('check-windows')
-  ? '- Windows: CI covers build, typecheck, lint, unit tests and packing only; browser E2E and the manual runtime matrix are not yet tested'
+  ? '- Windows: CI covers build, typecheck, lint, script checks, unit tests and packing; browser E2E and the manual runtime matrix are not yet tested'
   : '- Windows: not in the tested matrix'
 const windowsLineZh = releaseZh.includes('check-windows')
-  ? '- Windows：CI 仅覆盖 build、typecheck、lint、单元测试与打包；浏览器 E2E 与人工运行时矩阵尚未测试'
+  ? '- Windows：CI 覆盖 build、typecheck、lint、脚本检查、单元测试与打包；浏览器 E2E 与人工运行时矩阵尚未测试'
   : '- Windows：不在测试矩阵内'
-const body = `[中文](#cn-${anchor}) | [English](#en-${anchor})
+const body = `[中文](#user-content-cn-${anchor}) | [English](#user-content-en-${anchor})
 
 <h3 id="cn-${anchor}">dsh-device-mesh ${version}</h3>
 
