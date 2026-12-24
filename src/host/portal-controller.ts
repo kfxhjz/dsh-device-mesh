@@ -30,7 +30,8 @@ import { decodeWsMessage, encodeWsMessage, MeshRpcError } from '../shared/mesh-s
 import { toBase64Url } from '../shared/protocol.ts'
 import type { PortalHttpParams } from '../shared/protocol.ts'
 import { PORTAL_IDLE_TIMEOUT_MS, PORTAL_MAX_BODY_BYTES, silentLogger } from './config.ts'
-import { PortalCache } from './portal-cache.ts'
+import { isImmutableAsset, PortalCache } from './portal-cache.ts'
+import type { CachedAsset } from './portal-cache.ts'
 import { encodePortalWsMessage, gunzipWsPayload } from './ws-compression.ts'
 import type { MeshLogger } from './config.ts'
 
@@ -57,6 +58,9 @@ const PORTAL_REFERRER_POLICY = 'strict-origin'
 
 /** Cap on concurrent multiplexed streams per portal (PROTOCOL.md §6.2). */
 const DEFAULT_MAX_CONCURRENT_STREAMS = 32
+
+/** Parallel background asset downloads warmed as soon as the remote HTML loads. */
+const ASSET_PREFETCH_CONCURRENCY = 8
 
 /** Hard cap on local HTTP/WebSocket connections held by one portal. */
 const PORTAL_MAX_CONNECTIONS = 256
@@ -516,6 +520,17 @@ export class PortalController {
   private closeWaiters: Array<() => void> = []
   private lastErrorValue: string | undefined
   private assetManifestKey: string | undefined
+  private assetPrefetchUrls: Array<{ readonly pathname: string; readonly search: string }> = []
+  private readonly assetPrefetchInFlight = new Map<string, Promise<void>>()
+  private assetPrefetchStarted = false
+  private assetPrefetchActive = 0
+  private readonly assetPrefetchWaiters: Array<() => void> = []
+  private initialHtml: {
+    readonly manifest: string
+    readonly status: number
+    readonly headers: Record<string, string>
+    readonly bytes: Uint8Array
+  } | undefined
 
   private constructor(options: PortalControllerOptions) {
     this.session = options.session
@@ -545,6 +560,9 @@ export class PortalController {
     // Fetch the remote resource list before returning the URL: the digest keys
     // the local asset cache, so a remote build update cannot reuse stale files.
     await controller.loadAssetManifest().catch(() => undefined)
+    // Start the background warm-up before returning the URL: the browser still
+    // has to fetch the shell HTML, so the asset burst gets a head start.
+    controller.startAssetPrefetch()
     return controller
   }
 
@@ -962,20 +980,21 @@ export class PortalController {
       }
       this.touch()
       const manifest = this.assetManifestKey
-      const cacheable = method === 'GET' && this.cache !== undefined && manifest !== undefined
+      const cache = this.cache
+      const cacheable = method === 'GET' && cache !== undefined && manifest !== undefined
       if (cacheable) {
-        const cached = await this.cache.get(this.deviceId, manifest, url.pathname, url.search)
+        let cached = await cache.get(this.deviceId, manifest, url.pathname, url.search)
+        if (cached === undefined) {
+          const pending = this.assetPrefetchInFlight.get(
+            this.assetCacheKey(manifest, url.pathname, url.search),
+          )
+          if (pending !== undefined) {
+            await pending
+            cached = await cache.get(this.deviceId, manifest, url.pathname, url.search)
+          }
+        }
         if (cached !== undefined) {
-          response.writeHead(200, {
-            'content-type': cached.contentType,
-            ...(cached.contentEncoding !== undefined ? { 'content-encoding': cached.contentEncoding } : {}),
-            'content-length': String(cached.body.byteLength),
-            'x-dm-cache': 'hit',
-            'x-content-type-options': 'nosniff',
-            'cache-control': 'private, max-age=31536000, immutable',
-            'referrer-policy': PORTAL_REFERRER_POLICY,
-          })
-          response.end(cached.body)
+          this.writeCachedAsset(response, cached)
           return
         }
       }
@@ -998,14 +1017,22 @@ export class PortalController {
       const headers = sanitizeControllerRequestHeaders(request.headers, this.deviceId)
       const params = { method, path: `${url.pathname}${url.search}`, headers }
       const replayable = method === 'GET' || method === 'HEAD' || method === 'OPTIONS'
-      const exchange: {
+      let exchange: {
         readonly status: number
         readonly headers: Record<string, string>
         readonly bytes?: Uint8Array
         readonly body?: ChunkStream
-      } = replayable
-        ? await this.proxyAsset(params, body)
-        : await this.session.http(params, body)
+      }
+      const initial = this.initialHtml
+      if (initial !== undefined && method === 'GET' && url.pathname === '/'
+        && manifest === initial.manifest) {
+        this.initialHtml = undefined
+        exchange = { status: initial.status, headers: initial.headers, bytes: initial.bytes }
+      } else {
+        exchange = replayable
+          ? await this.proxyAsset(params, body)
+          : await this.session.http(params, body)
+      }
       const responseHeaders = sanitizeControllerResponseHeaders(exchange.headers)
       if (/text\/html/iu.test(responseHeaders['content-type'] ?? '')) {
         responseHeaders['referrer-policy'] = PORTAL_REFERRER_POLICY
@@ -1020,6 +1047,9 @@ export class PortalController {
             newSessionFromUrl(url),
           ), 'utf8')
           : exchange.bytes
+        if (status === 200 && html && method === 'GET' && url.pathname === '/') {
+          this.startAssetPrefetch()
+        }
         if (cacheable && status === 200) {
           await this.cache?.put(
             this.deviceId,
@@ -1112,13 +1142,15 @@ export class PortalController {
     if (!this.session.open) await this.waitForOpenSession()
     if (!this.session.open) return
     const exchange = await this.session.http({ method: 'GET', path: '/', headers: {} }, EMPTY_BODY)
-    const html = await readLimitedText(exchange.body, MAX_MANIFEST_BYTES, MANIFEST_TIMEOUT_MS)
-    if (html === undefined) {
+    const bytes = await readLimitedBuffer(exchange.body, MAX_MANIFEST_BYTES, MANIFEST_TIMEOUT_MS)
+    if (bytes === undefined) {
       // A huge or stalled manifest is only an optimization loss: portal open
       // still proceeds, and the remote UI can be loaded without the cache.
       this.assetManifestKey = undefined
+      this.initialHtml = undefined
       return
     }
+    const html = Buffer.from(bytes).toString('utf8')
     const urls = new Set<string>()
     const pattern = /(?:src|href)="([^"]+)"/gu
     for (const match of html.matchAll(pattern)) {
@@ -1130,9 +1162,119 @@ export class PortalController {
     }
     if (urls.size === 0) {
       this.assetManifestKey = undefined
+      this.assetPrefetchUrls = []
+      this.initialHtml = undefined
       return
     }
     this.assetManifestKey = createHash('sha256').update([...urls].sort().join('\n')).digest('hex')
+    // The manifest fetch already paid one Mesh round-trip for the shell HTML.
+    // Keep that exact response for the browser's first document navigation so
+    // opening a portal does not fetch the same ~50 KB HTML twice.
+    this.initialHtml = exchange.status === 200
+      && /text\/html/iu.test(exchange.headers['content-type'] ?? '')
+      ? {
+        manifest: this.assetManifestKey,
+        status: exchange.status,
+        headers: exchange.headers,
+        bytes,
+      }
+      : undefined
+    this.assetPrefetchUrls = [...urls].flatMap((raw) => {
+      try {
+        const parsed = new URL(raw, this.portalOrigin())
+        return isImmutableAsset(parsed.pathname, parsed.search)
+          ? [{ pathname: parsed.pathname, search: parsed.search }]
+          : []
+      } catch {
+        return []
+      }
+    })
+  }
+
+  private assetCacheKey(manifest: string, pathname: string, search: string): string {
+    return `${manifest}\u0000${pathname}\u0000${search}`
+  }
+
+  private async acquireAssetPrefetchSlot(): Promise<void> {
+    if (this.assetPrefetchActive < ASSET_PREFETCH_CONCURRENCY) {
+      this.assetPrefetchActive += 1
+      return
+    }
+    await new Promise<void>((resolve) => { this.assetPrefetchWaiters.push(resolve) })
+    this.assetPrefetchActive += 1
+  }
+
+  private releaseAssetPrefetchSlot(): void {
+    this.assetPrefetchActive = Math.max(0, this.assetPrefetchActive - 1)
+    this.assetPrefetchWaiters.shift()?.()
+  }
+
+  private writeCachedAsset(response: ServerResponse, cached: CachedAsset): void {
+    response.writeHead(200, {
+      'content-type': cached.contentType,
+      ...(cached.contentEncoding !== undefined ? { 'content-encoding': cached.contentEncoding } : {}),
+      'content-length': String(cached.body.byteLength),
+      'x-dm-cache': 'hit',
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, max-age=31536000, immutable',
+      'referrer-policy': PORTAL_REFERRER_POLICY,
+    })
+    response.end(cached.body)
+  }
+
+  /**
+   * Warm the immutable-asset cache as soon as the browser has loaded the remote
+   * shell HTML. The browser parses that HTML while these downloads run in
+   * parallel; request handlers coalesce onto an in-flight prefetch instead of
+   * starting a duplicate transfer. This removes most of the cold first-load
+   * cost and avoids the browser's per-origin connection limit becoming the
+   * bottleneck for the plugin bundle burst.
+   */
+  private startAssetPrefetch(): void {
+    const cache = this.cache
+    const manifest = this.assetManifestKey
+    if (cache === undefined || manifest === undefined || this.assetPrefetchStarted
+      || this.assetPrefetchUrls.length === 0) return
+    this.assetPrefetchStarted = true
+    for (const asset of this.assetPrefetchUrls) {
+      const key = this.assetCacheKey(manifest, asset.pathname, asset.search)
+      if (this.assetPrefetchInFlight.has(key)) continue
+      const task = this.prefetchAsset(cache, manifest, asset.pathname, asset.search)
+        .catch(() => undefined)
+        .finally(() => { this.assetPrefetchInFlight.delete(key) })
+      this.assetPrefetchInFlight.set(key, task)
+    }
+  }
+
+  private async prefetchAsset(
+    cache: PortalCache,
+    manifest: string,
+    pathname: string,
+    search: string,
+  ): Promise<void> {
+    if (await cache.get(this.deviceId, manifest, pathname, search) !== undefined) return
+    await this.acquireAssetPrefetchSlot()
+    try {
+      if (this.closed) return
+      const exchange = await this.proxyAsset({
+        method: 'GET',
+        path: `${pathname}${search}`,
+        headers: { accept: '*/*' },
+      }, EMPTY_BODY)
+      if (exchange.status !== 200 || exchange.bytes === undefined) return
+      const headers = sanitizeControllerResponseHeaders(exchange.headers)
+      await cache.put(
+        this.deviceId,
+        manifest,
+        pathname,
+        search,
+        exchange.bytes,
+        headers['content-type'] ?? 'application/octet-stream',
+        headers['content-encoding'],
+      )
+    } finally {
+      this.releaseAssetPrefetchSlot()
+    }
   }
 
   /** Wait briefly for a reconnect to adopt a fresh Mesh session. */
@@ -1549,11 +1691,11 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | unde
  * @returns decoded text, or `undefined` on overflow/timeout.
  * @internal
  */
-export async function readLimitedText(
+async function readLimitedBuffer(
   body: ChunkStream,
   maxBytes: number,
   timeoutMs: number,
-): Promise<string | undefined> {
+): Promise<Uint8Array | undefined> {
   const iterator = body[Symbol.asyncIterator]()
   const chunks: Uint8Array[] = []
   let total = 0
@@ -1582,7 +1724,16 @@ export async function readLimitedText(
       // The body source may already be destroyed.
     }
   }
-  return Buffer.concat(chunks.map(chunk => Buffer.from(chunk))).toString('utf8')
+  return Buffer.concat(chunks.map(chunk => Buffer.from(chunk)))
+}
+
+export async function readLimitedText(
+  body: ChunkStream,
+  maxBytes: number,
+  timeoutMs: number,
+): Promise<string | undefined> {
+  const bytes = await readLimitedBuffer(body, maxBytes, timeoutMs)
+  return bytes === undefined ? undefined : Buffer.from(bytes).toString('utf8')
 }
 
 /** Default limits re-exported for the broker / tests. */

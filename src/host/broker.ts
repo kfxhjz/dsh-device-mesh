@@ -2497,19 +2497,6 @@ export class DeviceMeshBroker {
     if (this.portal === undefined) {
       throw new MeshRpcError('mesh/unsupported', 'portal proxy is unavailable')
     }
-    // Warm the daemon-side DSH login cookie before the browser starts loading
-    // the SPA. Without this, the first parallel asset burst can race the cold
-    // cookie acquisition and surface the shell's "plugin load failed" state.
-    const warm = new AbortController()
-    const warmTimer = setTimeout(() => { warm.abort() }, 5_000)
-    warmTimer.unref?.()
-    try {
-      await session.rpc('portal.prepare', {}, { signal: warm.signal })
-    } catch {
-      // Portal open still returns a URL; the daemon retries on first request.
-    } finally {
-      clearTimeout(warmTimer)
-    }
     const checkStillAllowed = (): void => {
       if (!this.started) throw new MeshRpcError('mesh/internal', 'broker is stopped')
       const livePeer = this.store.findPeer('daemons', deviceId)
@@ -2517,18 +2504,33 @@ export class DeviceMeshBroker {
       if (livePeer.revokedAt !== null) throw new MeshRpcError('mesh/revoked', 'device has been revoked')
     }
     checkStillAllowed()
+    // Warm the daemon-side DSH login cookie before the browser starts loading
+    // the SPA. Without this, the first parallel asset burst can race the cold
+    // cookie acquisition and surface the shell's "plugin load failed" state.
+    // Run it alongside the portal's manifest fetch: both share the daemon's
+    // single-flight cookie login, so serializing the two RPCs only added a
+    // full round-trip to every cold portal open.
+    const warm = new AbortController()
+    const warmTimer = setTimeout(() => { warm.abort() }, 5_000)
+    warmTimer.unref?.()
+    const warmPromise = session.rpc('portal.prepare', {}, { signal: warm.signal })
+      .catch(() => undefined)
+      .finally(() => { clearTimeout(warmTimer) })
     const opened: { current: PortalController | undefined } = { current: undefined }
-    const controller = await this.portal.open({
-      session,
-      deviceId,
-      onClose: () => {
-        if (opened.current !== undefined && this.portals.get(deviceId)?.controller === opened.current) {
-          this.portals.delete(deviceId)
-        }
-        void this.store.appendAudit({ action: 'portal.closed', peer: deviceId })
-        this.changed()
-      },
-    })
+    const [controller] = await Promise.all([
+      this.portal.open({
+        session,
+        deviceId,
+        onClose: () => {
+          if (opened.current !== undefined && this.portals.get(deviceId)?.controller === opened.current) {
+            this.portals.delete(deviceId)
+          }
+          void this.store.appendAudit({ action: 'portal.closed', peer: deviceId })
+          this.changed()
+        },
+      }),
+      warmPromise,
+    ])
     opened.current = controller
     try {
       checkStillAllowed()

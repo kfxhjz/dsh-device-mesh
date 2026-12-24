@@ -173,6 +173,13 @@ daemon 侧：
   归一化到本地 authority，以满足 DSH 的同源 `/api` 围栏；响应丢弃
   `Content-Encoding`/`Content-Length`，因为 body 已解码后重新流式发送。
 
+portal 在算出资源清单 digest 后、浏览器还在获取 shell HTML 时，就会并行（最多
+8 路）预取清单中的不可变资源；浏览器请求同一资源时会等待那笔进行中的传输，
+而不会重复下载。用于生成清单的 HTML 会保留给该 portal 的第一次文档导航，
+因此约 50 KB 的 shell 文档不会被取两次；daemon cookie 的预热也与清单获取并行，
+而不是串行在前。这样冷缓存首次加载不再受浏览器同源并发连接数限制，耗时接近
+热缓存加载。
+
 HTTP 的文本资源（JSON/JS/CSS）由 daemon 在过网格前 gzip；但会话历史和流式输出走
 DSH 的 `/api/remote.mux` WebSocket，HTTP gzip 覆盖不到。`ws` 的
 per-message deflate 是逐跳的：在 daemon 的回环连接上启用只会在进入网格前解压，

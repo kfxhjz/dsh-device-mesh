@@ -360,10 +360,13 @@ describe('portal-controller: capability token and cookie', () => {
         const asset = await fetch(`${first.origin}/assets/app-abc123.js`, { headers: { cookie, 'sec-fetch-site': 'same-origin' } })
         assert.equal(asset.status, 200)
         assert.equal(await asset.text(), 'cached-asset-body')
+        await waitFor(() => session.httpExchanges.some(exchange => exchange.params.path.startsWith('/plugins/')))
+        // Let the background prefetch finish its cache write before reopening.
+        await new Promise(resolve => setTimeout(resolve, 30))
       } finally {
         await first.close()
       }
-      assert.equal(session.httpExchanges.length, 2, 'manifest + first asset')
+      assert.equal(session.httpExchanges.length, 3, 'manifest + prefetched plugin + first asset')
 
       const second = await PortalController.open({
         session,
@@ -382,7 +385,129 @@ describe('portal-controller: capability token and cookie', () => {
       } finally {
         await second.close()
       }
-      assert.equal(session.httpExchanges.length, 3, 'the second portal only refetches the manifest')
+      assert.equal(session.httpExchanges.length, 4, 'the second portal only refetches the manifest')
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('prefetches manifest assets after HTML loads and coalesces browser hits onto them', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'dm-portal-prefetch-'))
+    const html = '<html><head><script src="/assets/warm-app.js"></script></head></html>'
+    let assetCalls = 0
+    try {
+      const session = new FakeMeshSession({
+        http: async (params) => {
+          if (params.path === '/') {
+            return {
+              streamId: 1,
+              status: 200,
+              headers: { 'content-type': 'text/html; charset=utf-8' },
+              body: streamOf(html),
+            }
+          }
+          assetCalls += 1
+          await new Promise(resolve => setTimeout(resolve, 60))
+          return {
+            streamId: 1,
+            status: 200,
+            headers: { 'content-type': 'text/javascript; charset=utf-8' },
+            body: streamOf('prefetched-asset-body'),
+          }
+        },
+      })
+      const portal = await PortalController.open({
+        session,
+        deviceId: 'dm_prefetch_device',
+        token: 'prefetch-token',
+        idleTimeoutMs: 60_000,
+        cacheDir,
+      })
+      try {
+        const login = await fetch(portal.url, { redirect: 'manual' })
+        const cookie = cookieFrom(login)
+        // Opening the shell starts a background prefetch; the browser request
+        // for the same asset must wait for it instead of downloading twice.
+        const root = await fetch(`${portal.origin}/`, {
+          headers: { cookie, 'sec-fetch-site': 'same-origin' },
+        })
+        assert.equal(root.status, 200)
+        const asset = await fetch(`${portal.origin}/assets/warm-app.js`, {
+          headers: { cookie, 'sec-fetch-site': 'same-origin' },
+        })
+        assert.equal(asset.status, 200)
+        assert.equal(asset.headers.get('x-dm-cache'), 'hit')
+        assert.equal(await asset.text(), 'prefetched-asset-body')
+        assert.equal(assetCalls, 1, 'the browser must coalesce onto the in-flight prefetch')
+        assert.equal(
+          session.httpExchanges.filter(exchange => exchange.params.path === '/assets/warm-app.js').length,
+          1,
+        )
+      } finally {
+        await portal.close()
+      }
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true })
+    }
+  })
+
+  it('reuses the manifest HTML for the first portal document request', async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), 'dm-portal-html-reuse-'))
+    const html = '<html><head><script src="/assets/reuse-app.js"></script></head><body>reused shell</body></html>'
+    try {
+      const session = new FakeMeshSession({
+        http: async (params) => {
+          if (params.path === '/') {
+            return {
+              streamId: 1,
+              status: 200,
+              headers: { 'content-type': 'text/html; charset=utf-8' },
+              body: streamOf(html),
+            }
+          }
+          return {
+            streamId: 1,
+            status: 200,
+            headers: { 'content-type': 'text/javascript; charset=utf-8' },
+            body: streamOf('asset'),
+          }
+        },
+      })
+      const portal = await PortalController.open({
+        session,
+        deviceId: 'dm_html_reuse_device',
+        token: 'html-reuse-token',
+        idleTimeoutMs: 60_000,
+        cacheDir,
+      })
+      try {
+        const login = await fetch(portal.url, { redirect: 'manual' })
+        const cookie = cookieFrom(login)
+        const first = await fetch(`${portal.origin}/`, {
+          headers: { cookie, 'sec-fetch-site': 'same-origin' },
+        })
+        assert.equal(first.status, 200)
+        assert.equal(await first.text(), html)
+        assert.equal(
+          session.httpExchanges.filter(exchange => exchange.params.path === '/').length,
+          1,
+          'the manifest HTML must serve the first browser document without a second exchange',
+        )
+        const second = await fetch(`${portal.origin}/`, {
+          headers: { cookie, 'sec-fetch-site': 'same-origin' },
+        })
+        assert.equal(second.status, 200)
+        assert.equal(
+          session.httpExchanges.filter(exchange => exchange.params.path === '/').length,
+          2,
+          'later document reloads go through the normal proxy path',
+        )
+        await waitFor(() => session.httpExchanges.some(exchange => exchange.params.path === '/assets/reuse-app.js'))
+        // Let the background prefetch finish its cache write before removing the dir.
+        await new Promise(resolve => setTimeout(resolve, 30))
+      } finally {
+        await portal.close()
+      }
     } finally {
       await rm(cacheDir, { recursive: true, force: true })
     }

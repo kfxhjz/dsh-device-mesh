@@ -315,6 +315,16 @@ the Mesh session; a remote version update changes the list digest, so every old
 entry misses and the new build is downloaded. This removes the repeated ~7 MB
 transfer without ever mixing two remote builds.
 
+Immediately after the manifest digest is computed, the controller starts a
+bounded (8-way) background prefetch of its immutable assets. The browser's
+requests for an asset already being prefetched wait on that same transfer
+instead of downloading it twice. The HTML fetched for the manifest is also kept
+for the portal's first document navigation, avoiding a second fetch of the
+~50 KB shell document, and the daemon cookie warm-up runs in parallel with the
+manifest fetch rather than before it. A cold first load therefore avoids the
+browser's small per-origin connection limit on the asset burst and lands close
+to a warm-cache load.
+
 Text assets are gzip-compressed by the daemon before crossing the Mesh/relay
 (the upstream fetch uses `identity`); a ~7 MB plugin bundle becomes roughly
 2 MB on the wire. HTML is left uncompressed because the controller injects the

@@ -9,6 +9,13 @@
 
 ## Unreleased
 
+### 性能（Performance）
+
+- 远程主机冷加载现在会在 portal 打开时即以 8 路并发预取资源清单中的不可变
+  资源，浏览器请求会合并到进行中的预取，不再重复下载；portal 首次文档请求直接
+  复用清单获取时的 HTML，且 daemon cookie 预热与清单获取并行。本地冷加载从
+  661 ms 降到 455 ms（约三分之一），已接近 406 ms 的热缓存加载。
+
 ### 修复（Fixed）
 
 - 获取或清理 state lock 时遇到 Windows 临时的 `EPERM`/`EACCES` 会按锁竞争重试，

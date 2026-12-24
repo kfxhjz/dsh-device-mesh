@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Performance
+
+- Cold remote-host loads now start an 8-way prefetch of manifest assets as soon
+  as the portal opens, coalesce browser requests onto in-flight prefetches,
+  reuse the manifest HTML for the first portal document request, and run the
+  daemon cookie warm-up in parallel with the manifest fetch. Local cold load
+  fell by about a third (661 ms → 455 ms) and is now close to the 406 ms
+  warm-cache load.
+
 ### Fixed
 
 - Retry transient Windows `EPERM`/`EACCES` errors while acquiring or breaking
