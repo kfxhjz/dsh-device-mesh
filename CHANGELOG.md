@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.1.20 - 2026-12-24
+
 ### Performance
 
 - Remote-host switching now keeps the two most-recently-used remote DSH pages

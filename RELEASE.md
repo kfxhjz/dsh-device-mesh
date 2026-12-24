@@ -105,7 +105,7 @@ Safari, iOS and minimum browser versions were not tested.
 - [ ] `npm pack` tarball installed into a throwaway `DSH_HOME` and booted once:
 
   ```sh
-  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.19.tgz
+  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.20.tgz
   DSH_HOME=... dsh web --no-open --port 0
   ```
 

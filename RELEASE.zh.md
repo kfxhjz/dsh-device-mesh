@@ -96,7 +96,7 @@ CI 会运行 Chrome、Firefox 与 WebKit。本次未验证 Safari、iOS 或浏�
 - [ ] `npm pack` 产物装进临时 `DSH_HOME` 并成功启动一次：
 
   ```sh
-  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.19.tgz
+  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.20.tgz
   DSH_HOME=... dsh web --no-open --port 0
   ```
 
