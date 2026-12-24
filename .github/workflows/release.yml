@@ -46,6 +46,18 @@ jobs:
           DSH_CLI: dsh
           CHROME_PATH: /usr/bin/google-chrome
         run: npm run release:check
+      - name: Install Firefox and WebKit for portal E2E
+        run: npx playwright-core install --with-deps firefox webkit
+      - name: Portal E2E in Firefox
+        env:
+          DSH_CLI: dsh
+          DSH_PORTAL_BROWSER: firefox
+        run: npm run test:ui
+      - name: Portal E2E in WebKit
+        env:
+          DSH_CLI: dsh
+          DSH_PORTAL_BROWSER: webkit
+        run: npm run test:ui
       - name: Pack the publishable tarball
         run: npm pack
       - name: Write checksums and release notes

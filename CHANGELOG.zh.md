@@ -9,23 +9,50 @@
 
 ## Unreleased
 
+## 0.1.19 - 2026-12-24
+
+### 安全（Security）
+
+- WebKitGTK 浏览器现在可以打开配对后的 portal。它无法从明文 HTTP
+  `127.0.0.1` 保存 `Secure` cookie，导致 token 兑换后的文档请求返回 HTTP 403；
+  现在额外签发 `SameSite=Lax` 的 `HttpOnly` 回环 cookie。缺少
+  `Sec-Fetch-Site` 的浏览器使用同源脚本化 bootstrap，并且只接受精确同源
+  `Origin` 或仅含 origin 的 `/` `Referer` 证明；显式 `same-site`/`cross-site`
+  元数据或缺少证明仍被拒绝。
+- 收紧端点上限：配对票据与 `routes.list` 最多接受 32 个端点；legacy 浏览器
+  bootstrap 改用 HTML 导航的 `Accept` 头识别，而不是 User-Agent 启发式。
+
 ### 测试（Tests）
 
-- 在 Chrome、Firefox 和 WebKit 上验证配对后的 portal UI、远端文本帧和设备状态读取。CI 会运行这三种引擎。
+- 在 Chrome、Firefox 和 WebKit 上验证配对后的 portal UI、远端文本帧和设备状态
+  读取。CI 与发布工作流都会运行这三种引擎。
+- 通过可注入的单调时钟让 RTT 迟滞测试变成确定性测试，修复 Windows CI 偶发时序
+  抖动。
+
+### 依赖（Dependencies）
+
+- 升级 npm minor/patch 依赖组：`@noble/ciphers` 2.5.0、`ws` 8.23.4、
+  `playwright-core` 1.66.1、`typescript` 7.1.2、`oxlint` 1.98.0、
+  `oxlint-tsgolint` 7.1.2000、`tsx` 4.23.16、`@types/node` 26.6.12。
 
 ### 修复（Fixed）
 
-- WebKitGTK 浏览器现在可以打开配对后的 portal。它不发送 Fetch Metadata，且无法
-  从明文 HTTP `127.0.0.1` 保存 `Secure` cookie，导致 token 兑换后的文档请求返回
-  HTTP 403。现在对缺少 `Sec-Fetch-Site` 的浏览器使用同源脚本化 bootstrap，并使
-  用仅含 origin 的 `Referer` 证明；同时额外签发 `SameSite=Lax` 的 `HttpOnly`
-  回环 cookie。带显式 `same-site`/`cross-site` 元数据或缺少同源证明的请求仍被拒绝。
+- active 路由达到失败阈值但没有可用候选时，会按有上限的指数退避继续快速重试
+  （最长 60 秒），不再静默等待常规探测周期。
+- 中继路由身份现在包含 relay `serverId` 与协议版本，避免 relay 密钥轮换后被
+  同 URL 的陈旧缓存项遮蔽。
+- 客户端本地延迟不再计入非 JSON 404 的重试等待，拒绝负 RTT，主机行提供可读的
+  `aria-label`，并把失效的 DSH 阴影 token 替换为实际存在的 `--dsw-shadow-lv*`。
+- 发布说明现在会嵌入 `RELEASE.md` 的已知限制列表，而不再只放链接。
 
 ### 文档（Documentation）
 
 - 在开发指南中补充 Windows 冒烟测试步骤、已知差异与未测试的运行范围，并更新
   README/RELEASE/DESIGN 平台矩阵，区分 Windows 的 CI 构建/单测覆盖与完整测试的
   运行时矩阵（#9、#15）。
+- 将浏览器矩阵更新为 CI 实际使用的 Playwright 1.66.1 / Firefox 162.0.1 /
+  WebKit 27.2 / Chrome 159.0.8154.58，修正过期的 DESIGN §8.3 链接，并同步
+  0.1.19 的版本引用。
 
 ## 0.1.18 - 2026-12-24
 

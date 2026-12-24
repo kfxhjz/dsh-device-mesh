@@ -51,7 +51,7 @@ bundle registers a keyed `main` Devices panel, `sidebar.panellist` and
 shows this device, pairing, paired devices, and a host-scoped workspace mirror,
 and opens the portal. Remote rows never masquerade as local rows; native
 workspace-row badges wait for an upstream `ui-workspace` slot
-([DESIGN.md §8.3](../DESIGN.md#83-local-vs-remote-workspaces)).
+([DESIGN.md §8.3](../DESIGN.md#83-host-as-the-app-wide-context)).
 
 In the vocabulary of the alternatives, the shipped design is **B for the data
 plane plus A for UI fidelity**: the mesh supplies an authenticated, encrypted

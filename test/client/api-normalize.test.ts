@@ -143,6 +143,14 @@ describe('api: device and state normalization', () => {
       route: { kind: 'direct', endpoint: 'ws://192.0.2.1:45871/mesh' },
     })
     assert.deepEqual(direct.route, { kind: 'direct', endpoint: 'ws://192.0.2.1:45871/mesh' })
+    assert.deepEqual(
+      normalizeDevice({
+        deviceId: 'd-route-negative',
+        route: { kind: 'direct', endpoint: 'ws://192.0.2.1:45871/mesh', rttMs: -5 },
+      }).route,
+      { kind: 'direct', endpoint: 'ws://192.0.2.1:45871/mesh' },
+      'negative latency is not a valid RTT',
+    )
     assert.equal('route' in normalizeDevice({ route: { kind: 'smoke', endpoint: 'x' } }), false)
     assert.equal('route' in normalizeDevice({ route: { kind: 'direct' } }), false)
   })

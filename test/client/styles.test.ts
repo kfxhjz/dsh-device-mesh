@@ -19,6 +19,8 @@ test('host switcher hover and active states use theme surfaces that exist in DSH
   // `--dsw-alias-bg-l3` was never a DSH token; hover/active backgrounds using
   // it silently resolved to transparent in the running application.
   assert.equal(styles.includes('--dsw-alias-bg-l3'), false)
+  assert.equal(styles.includes('--dsw-shadow-l2'), false)
+  assert.equal(styles.includes('--dsw-shadow-lg'), false)
   assert.ok(styles.includes('.dm-host-item:hover { background: var(--dsw-alias-bg-layer-1); }'))
   assert.ok(styles.includes('.dm-host-item-active, .dm-host-item-active:hover { background: var(--dsw-alias-bg-layer-2); }'))
 })

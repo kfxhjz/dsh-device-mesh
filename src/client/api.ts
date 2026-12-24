@@ -117,7 +117,7 @@ export function normalizeDevice(value: unknown): MeshDeviceView {
   const rawRoute = isRecord(raw.route) ? raw.route : undefined
   const routeKind = rawRoute?.kind === 'direct' || rawRoute?.kind === 'relay' ? rawRoute.kind : undefined
   const routeEndpoint = rawRoute === undefined ? undefined : optionalText(rawRoute.endpoint)
-  const routeRtt = typeof rawRoute?.rttMs === 'number' && Number.isFinite(rawRoute.rttMs)
+  const routeRtt = typeof rawRoute?.rttMs === 'number' && Number.isFinite(rawRoute.rttMs) && rawRoute.rttMs >= 0
     ? rawRoute.rttMs
     : undefined
   const direction = raw.direction === 'daemon' ? 'daemon' : 'controller'
@@ -317,12 +317,18 @@ function waitForRetry(ms: number): Promise<void> {
 }
 
 /** POST one endpoint and unwrap the `{ ok, value } | { ok, error }` envelope. */
-export async function callEndpoint<T>(endpoint: string, payload?: unknown): Promise<T> {
+export async function callEndpoint<T>(
+  endpoint: string,
+  payload?: unknown,
+  onAttemptLatency?: (latencyMs: number) => void,
+): Promise<T> {
   const request: { endpoint: string; payload?: unknown } = { endpoint }
   if (payload !== undefined) request.payload = payload
+  const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now())
   let response: Response | undefined
   let body: unknown
   for (let attempt = 0; ; attempt += 1) {
+    const attemptStartedAt = now()
     try {
       if (typeof fetch !== 'function') throw new Error('fetch is unavailable in this environment')
       response = await fetch(LOCAL_API_PATH, {
@@ -334,6 +340,7 @@ export async function callEndpoint<T>(endpoint: string, payload?: unknown): Prom
     } catch (error) {
       throw new MeshApiError('client/network', error instanceof Error ? error.message : String(error))
     }
+    onAttemptLatency?.(Math.max(0, now() - attemptStartedAt))
     try {
       body = await response.json()
       break
@@ -408,16 +415,17 @@ export function refreshMeshState(force = false): Promise<void> {
   }
   publish({ ...snapshot, loading: true })
   inFlight = (async () => {
-    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    let attemptLatencyMs = 0
     try {
-      const value = await callEndpoint<unknown>('state')
-      const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+      const value = await callEndpoint<unknown>('state', undefined, (latencyMs) => {
+        attemptLatencyMs = latencyMs
+      })
       publish({
         state: normalizeState(value),
         loading: false,
         error: null,
         updatedAt: Date.now(),
-        localLatencyMs: Math.max(0, elapsed),
+        localLatencyMs: attemptLatencyMs,
       })
     } catch (error) {
       const apiError = error instanceof MeshApiError ? error : new MeshApiError('client/unknown', String(error))

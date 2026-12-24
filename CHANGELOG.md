@@ -9,19 +9,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.1.19 - 2026-12-24
+
+### Security
+
+- WebKitGTK browsers can now open the paired portal. They reject a `Secure`
+  cookie set from plain HTTP `127.0.0.1`, which caused the post-token document
+  request to return HTTP 403. The token exchange now also issues a
+  `SameSite=Lax` `HttpOnly` loopback cookie. Browsers that omit
+  `Sec-Fetch-Site` use a same-origin scripted bootstrap and are accepted only
+  with an exact same-origin `Origin` or an origin-only `/` `Referer`; explicit
+  `same-site`/`cross-site` metadata or a missing proof is rejected.
+- Tightened endpoint limits so pairing tickets and `routes.list` answers accept
+  at most 32 endpoints, and the legacy browser bootstrap is selected by an HTML
+  navigation `Accept` header rather than a user-agent heuristic.
+
 ### Tests
 
-- Verify the paired portal in Chrome, Firefox and WebKit, including a received remote text frame and a device-state read. CI runs all three engines.
+- Verify the paired portal in Chrome, Firefox and WebKit, including a received
+  remote text frame and a device-state read. CI and the release workflow run
+  all three engines.
+- Made the RTT hysteresis test deterministic with an injectable monotonic
+  clock, eliminating a Windows CI timing flake.
+
+### Dependencies
+
+- Bumped the npm minor/patch group: `@noble/ciphers` 2.5.0, `ws` 8.23.4,
+  `playwright-core` 1.66.1, `typescript` 7.1.2, `oxlint` 1.98.0,
+  `oxlint-tsgolint` 7.1.2000, `tsx` 4.23.16 and `@types/node` 26.6.12.
 
 ### Fixed
 
-- WebKitGTK browsers can now open the paired portal. They omit Fetch Metadata
-  and reject a `Secure` cookie set from plain HTTP `127.0.0.1`, which caused the
-  post-token document request to return HTTP 403. The token exchange now uses a
-  same-origin scripted bootstrap with an origin-only `Referer` for browsers
-  without `Sec-Fetch-Site`, and also issues a `SameSite=Lax` `HttpOnly` loopback
-  cookie. Requests with an explicit cross-site/same-site metadata or without a
-  same-origin proof are still rejected.
+- A failing active route that has no usable candidate now keeps a bounded
+  exponential retry schedule (up to 60 s) instead of silently waiting for the
+  regular probe tick.
+- Relay route identity now includes the relay `serverId` and protocol version,
+  so a rotated relay secret is not shadowed by a stale same-URL cache entry.
+- Client local latency no longer includes non-JSON 404 retry waits, negative RTT
+  values are rejected, host rows expose a readable `aria-label`, and stale DSH
+  shadow tokens are replaced with the actual `--dsw-shadow-lv*` tokens.
+- Release notes now embed the known-limitations list from `RELEASE.md` instead
+  of only linking to it.
 
 ### Documentation
 
@@ -29,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   areas in the development guide, and updated the README/RELEASE/DESIGN
   platform matrix to distinguish Windows CI build/unit coverage from the fully
   tested runtime matrix (#9, #15).
+- Updated the browser matrix to the Playwright 1.66.1 / Firefox 162.0.1 /
+  WebKit 27.2 / Chrome 159.0.8154.58 builds exercised by CI, corrected stale
+  DESIGN §8.3 links, and synchronized version references for 0.1.19.
 
 ## 0.1.18 - 2026-12-24
 

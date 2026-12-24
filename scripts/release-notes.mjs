@@ -7,7 +7,7 @@
  * install command, which `RELEASE.md` requires in every release note.
  *
  * Usage: node scripts/release-notes.mjs [--tarball <path>]
- * Reads:  package.json, CHANGELOG.md
+ * Reads:  package.json, CHANGELOG.md, RELEASE.md
  * Writes: release-body.md
  */
 import { createHash } from 'node:crypto'
@@ -50,6 +50,23 @@ for (let index = start + 1; index < lines.length; index += 1) {
 }
 const section = lines.slice(start + 1, end).join('\n').trim()
 
+const releaseDoc = await readFile('RELEASE.md', 'utf8')
+const releaseLines = releaseDoc.split('\n')
+const limitationsStart = releaseLines.findIndex(line =>
+  line.startsWith('## 5. Known limitations to repeat in every release note'))
+let limitationsEnd = releaseLines.length
+if (limitationsStart !== -1) {
+  for (let index = limitationsStart + 1; index < releaseLines.length; index += 1) {
+    if (releaseLines[index]?.startsWith('## ')) {
+      limitationsEnd = index
+      break
+    }
+  }
+}
+const knownLimitations = limitationsStart === -1
+  ? 'See RELEASE.md §5 for the canonical known-limitations list.'
+  : releaseLines.slice(limitationsStart + 1, limitationsEnd).join('\n').trim()
+
 let tarball = `dsh-device-mesh-${version}.tgz`
 let checksum = ''
 const tarballFlag = process.argv.indexOf('--tarball')
@@ -80,7 +97,7 @@ ${checksum === '' ? '' : `**SHA-256:** \`${checksum}\`\n\n`}### Tested platform 
 
 - Linux desktop and Linux server: direct (LAN/Tailscale) and paseo-relay
 - macOS desktop: direct and paseo-relay
-- Windows: not in the tested matrix
+- Windows: CI covers build, typecheck, lint, unit tests and packing only; browser E2E and the manual runtime matrix are not yet tested
 - Android / iOS / HarmonyOS: no build yet; the controller half is a Web client
 
 ### Changes
@@ -89,7 +106,9 @@ ${section}
 
 ### Known limitations
 
-See [RELEASE.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/RELEASE.md#5-known-limitations-to-repeat-in-every-release-note).
+${knownLimitations}
+
+The canonical list lives in [RELEASE.md at v${version}](https://github.com/kfxhjz/dsh-device-mesh/blob/v${version}/RELEASE.md#5-known-limitations-to-repeat-in-every-release-note).
 This project has not undergone an independent third-party security audit; review
 the threat model and hardening checklist in
 [SECURITY.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/SECURITY.md)

@@ -283,7 +283,21 @@ async function acquireStateLock(
         }
       }
     } catch (error) {
-      if (handle !== undefined) await handle.close().catch(() => {})
+      if (handle !== undefined) {
+        const created = await handle.stat().catch(() => undefined)
+        await handle.close().catch(() => {})
+        // The file was created but writing its owner PID failed (e.g. ENOSPC):
+        // remove only our own inode so a later waiter is not blocked by a
+        // zero-byte lock with no readable PID.
+        if (created !== undefined) {
+          try {
+            const latest = await stat(lockPath)
+            if (latest.ino === created.ino) await unlink(lockPath).catch(() => {})
+          } catch {
+            // Already gone.
+          }
+        }
+      }
       if (errorCode(error) !== 'EEXIST') throw error
       try {
         const info = await stat(lockPath)

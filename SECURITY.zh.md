@@ -66,7 +66,7 @@ DSH Device Mesh 仍处于 1.0 之前。安全修复只发布在最新的 `0.1.x`
 - **中继不受信任。** 所有传输都端到端运行 `Noise_NK_25519_ChaChaPoly_SHA256`。中继能看到连接元数据、帧大小和时序，也能丢弃或延迟流量，但无法读取网格帧，也无法在不被发现的情况下修改它们。
 - **设备身份是钉扎的。** daemon 的 Ed25519/X25519 公钥通过配对凭证带外分发，并由主控端钉扎；批准之后，daemon 会钉扎主控端的密钥。密钥变化需要重新配对，并会以身份警告的形式呈现。
 - **配对需要人工参与。** 一次性令牌证明持有凭证；本机批准对话框和 6 位 SAS 把加密会话绑定到 daemon 面前的那位用户。默认永远不会静默批准。
-- **portal 仅限回环。** 主控端一侧的 portal 在操作系统分配的端口上绑定 `127.0.0.1`，并要求用 32 字节能力令牌换取 `HttpOnly; SameSite=None; Secure` cookie。带 cookie 的 HTTP 请求必须提供 `Sec-Fetch-Site: same-origin` 或 `none`；缺失该头一律拒绝，因此没有 Fetch Metadata 的浏览器无法使用 portal。DSH Web cookie 只留在 daemon 内存中，绝不通过网格发送。
+- **portal 仅限回环。** 主控端一侧的 portal 在操作系统分配的端口上绑定 `127.0.0.1`，并要求用 32 字节能力令牌换取 `HttpOnly` portal cookie：桌面 `dsh-app:` iframe 使用 `SameSite=None; Secure`，WebKitGTK 另发 `SameSite=Lax` 回环回退 cookie。带 cookie 的 HTTP 请求必须提供 `Sec-Fetch-Site: same-origin` 或 `none`；旧版 WebKitGTK 缺少该头时，只有携带精确同源 `Origin` 或来自 portal 同源 bootstrap 的仅含 origin 的 `Referer` 才接受。显式 `same-site`/`cross-site` 元数据或缺少证明一律拒绝。DSH Web cookie 只留在 daemon 内存中，绝不通过网格发送。
 - **撤销立即生效，过期有 30 秒上限。** 撤销或忘记设备会断开其在线会话并拒绝后续握手。授权过期会在每次 RPC 时复检，并有 30 秒一次的清扫，因此已建立的会话最迟在 `expiresAt` 后 30 秒内关闭。
 
 ### 非目标与残余风险

@@ -1019,6 +1019,11 @@ describe('portal-controller: loopback request validation', () => {
         fetchSite: null,
       })
       assert.equal(crossPortReferer.status, 403)
+      const pathReferer = await rawHttp(`${portal.origin}/`, {
+        headers: { cookie, referer: `${portal.origin}/some/remote/path` },
+        fetchSite: null,
+      })
+      assert.equal(pathReferer.status, 403, 'only the origin-only Referer shape is accepted')
       const invalidSiteWithReferer = await rawHttp(`${portal.origin}/`, {
         headers: { cookie, referer: `${portal.origin}/`, 'sec-fetch-site': 'same-site' },
       })
@@ -1059,9 +1064,9 @@ describe('portal-controller: loopback request validation', () => {
       idleTimeoutMs: 60_000,
     })
     try {
-      const agent = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 Safari/605.1.15'
+      const browserAccept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
       const first = await rawHttp(portal.url, {
-        headers: { 'user-agent': agent },
+        headers: { accept: browserAccept, 'user-agent': 'CustomWebView/1.0' },
         fetchSite: null,
       })
       assert.equal(first.status, 200)
@@ -1076,14 +1081,17 @@ describe('portal-controller: loopback request validation', () => {
       // The bootstrap's scripted navigation is same-origin and carries our
       // origin-only Referer; no Fetch Metadata is needed for the next hop.
       const page = await rawHttp(`${portal.origin}/`, {
-        headers: { cookie, referer: `${portal.origin}/`, 'user-agent': agent },
+        headers: { cookie, referer: `${portal.origin}/`, accept: browserAccept },
         fetchSite: null,
       })
       assert.equal(page.status, 200)
       assert.equal(page.body, 'remote-ui')
       assert.equal(page.headers['referrer-policy'], 'strict-origin')
       // Non-browser callers keep the ordinary 303 redirect handshake.
-      const scripted = await rawHttp(portal.url, { fetchSite: null })
+      const scripted = await rawHttp(portal.url, {
+        headers: { accept: '*/*', 'user-agent': 'Mozilla/5.0 (compatible; script)' },
+        fetchSite: null,
+      })
       assert.equal(scripted.status, 303)
     } finally {
       await portal.close()

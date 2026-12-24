@@ -56,7 +56,7 @@ const MAX_TICKET_BYTES = 8 * 1024
 /** Maximum endpoint URL length accepted from a ticket (defensive bound). */
 const MAX_ENDPOINT_URL_LENGTH = 512
 
-/** Bound on endpoints returned by a daemon's `routes.list` answer. */
+/** Bound on endpoints in a pairing ticket or a daemon's `routes.list` answer. */
 const MAX_ADVERTISED_ENDPOINTS = 32
 
 /** Maximum relay `serverId` length accepted from a ticket. */
@@ -290,6 +290,9 @@ export function verifyPairingTicket(value: unknown): PairingTicket {
   if (!isKey32(value.signPk)) throw invalid('pairing ticket signing key is invalid')
   if (!isKey32(value.dhPk)) throw invalid('pairing ticket DH key is invalid')
   if (!Array.isArray(value.eps) || value.eps.length === 0) throw invalid('pairing ticket has no endpoints')
+  if (value.eps.length > MAX_ADVERTISED_ENDPOINTS) {
+    throw invalid(`pairing ticket must contain at most ${String(MAX_ADVERTISED_ENDPOINTS)} endpoints`)
+  }
   if (typeof value.tok !== 'string' || fromBase64Url(value.tok)?.byteLength !== 32) {
     throw invalid('pairing ticket token is invalid')
   }

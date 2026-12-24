@@ -2005,6 +2005,7 @@ describe('broker: periodic route RTT probing', () => {
     hooks: {
       readonly failRelay?: boolean
       readonly failPing?: (kind: 'direct' | 'relay', deviceId: string) => boolean
+      readonly onPingAttempt?: (kind: 'direct' | 'relay', deviceId: string) => void
       readonly hangRelay?: boolean
       readonly onPing?: (kind: 'direct' | 'relay', deviceId: string) => void
       readonly onRelayAbort?: () => void
@@ -2043,6 +2044,7 @@ describe('broker: periodic route RTT probing', () => {
             const ms = delay(kind)
             if (hooks.latencyClock !== undefined) hooks.latencyClock.advance(ms)
             else if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms))
+            hooks.onPingAttempt?.(kind, deviceId)
             if (hooks.failPing?.(kind, deviceId) === true) throw new Error('ping timed out')
             hooks.onPing?.(kind, deviceId)
             return 0
@@ -2336,6 +2338,34 @@ describe('broker: periodic route RTT probing', () => {
       await new Promise(resolve => setTimeout(resolve, 250))
       assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
       assert.equal(initialDirect?.open, true)
+    } finally {
+      await fixture.cleanup()
+    }
+  })
+
+  it('keeps retrying a failed active route even when every candidate probe fails', async () => {
+    let directAttempts = 0
+    const { connector } = probeConnector(() => 2, {
+      failRelay: true,
+      failPing: kind => kind === 'direct',
+      onPingAttempt: (kind) => {
+        if (kind === 'direct') directAttempts += 1
+      },
+    })
+    const fixture = await makeBroker({
+      connector,
+      routeProbeIntervalMs: 10_000,
+      routeProbeTimeoutMs: 300,
+    })
+    try {
+      const daemonSide = generateDeviceIdentity({ name: 'No fallback daemon' })
+      await fixture.broker.pairWithLink(dualEndpointTicket(daemonSide).link)
+      await waitFor(() => deviceRoute(fixture, daemonSide.deviceId)?.kind === 'direct')
+      // Initial probe at 0.5s, then the 2s fast retries at ~2.5s and ~4.5s.
+      // Before the fix, reaching the failure threshold with no candidate
+      // silently stopped scheduling until the 10s regular tick.
+      await waitFor(() => directAttempts >= 3, 7_000)
+      assert.equal(deviceRoute(fixture, daemonSide.deviceId)?.kind, 'direct')
     } finally {
       await fixture.cleanup()
     }

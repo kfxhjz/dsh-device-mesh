@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, it } from 'node:test'
 
-import { callEndpoint, MeshApiError } from '../../src/client/api.ts'
+import { callEndpoint, getMeshSnapshot, MeshApiError, refreshMeshState } from '../../src/client/api.ts'
 
 const originalFetch = globalThis.fetch
 
@@ -57,5 +57,19 @@ describe('api: transient local Host route 404', () => {
         && error.message === 'device is offline',
     )
     assert.equal(calls, 1)
+  })
+
+  it('measures localLatencyMs from the successful attempt, not retry backoff', async () => {
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls += 1
+      if (calls === 1) return new Response('Not Found', { status: 404 })
+      return Response.json({ ok: true, value: {} })
+    }
+    await refreshMeshState(true)
+    assert.equal(calls, 2)
+    const latency = getMeshSnapshot().localLatencyMs
+    assert.ok(latency !== null && latency < 80,
+      `localLatencyMs should exclude the 100ms retry wait, got ${String(latency)}`)
   })
 })

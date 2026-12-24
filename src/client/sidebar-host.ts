@@ -672,14 +672,17 @@ export function mountSidebarHost(options: SidebarHostOptions): () => void {
       const latency = hostLatencyLabel(host)
       if (latency !== undefined) nameRow.append(span('dm-host-item-latency', latency))
       const kind = hostNetworkKind(host)
+      const networkLabel = hostNetworkLabel(host, kind, options.t)
       const network = span('dm-host-item-network')
       if (kind !== undefined) network.append(hostNetworkGlyph(kind))
-      network.append(span('dm-host-item-network-text', hostNetworkLabel(host, kind, options.t)))
+      network.append(span('dm-host-item-network-text', networkLabel))
       body.append(nameRow, network)
       row.append(dot, icon, body)
-      if (host.route !== undefined) {
-        row.title = `${host.route.endpoint}`
-      }
+      row.setAttribute(
+        'aria-label',
+        [host.name, ...(latency === undefined ? [] : [latency]), networkLabel].join(', '),
+      )
+      if (host.route !== undefined) row.title = host.route.endpoint
       menu.append(row)
     }
 

@@ -772,7 +772,13 @@ export class PortalController {
       let sameOriginProof = origin === this.portalOrigin()
       if (!sameOriginProof && origin === undefined && referer !== undefined) {
         try {
-          sameOriginProof = new URL(referer).origin === this.portalOrigin()
+          const parsed = new URL(referer)
+          // Require the origin-only Referer shape produced by strict-origin
+          // (the portal root), not an arbitrary same-origin remote path.
+          sameOriginProof = parsed.origin === this.portalOrigin()
+            && parsed.pathname === '/'
+            && parsed.search === ''
+            && parsed.hash === ''
         } catch {
           sameOriginProof = false
         }
@@ -937,10 +943,10 @@ export class PortalController {
         // request without a Referer, leaving no browser proof that the cookie
         // navigation is same-origin. Serve the same-origin bootstrap (which
         // performs a scripted navigation and therefore carries our origin-only
-        // Referer) for real browser requests missing the header. Non-browser
+        // Referer) for HTML navigation requests missing the header. Non-browser
         // clients keep the ordinary 303 so scripts and tests stay unchanged.
         const legacyBrowser = site === undefined
-          && /Mozilla\/5\.0/u.test(request.headers['user-agent'] ?? '')
+          && (request.headers.accept ?? '').toLowerCase().includes('text/html')
         if (crossSite || legacyBrowser) {
           this.writeBootstrapRedirect(response, auth.location)
           return

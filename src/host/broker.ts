@@ -2023,8 +2023,8 @@ export class DeviceMeshBroker {
     try {
       if (!isCurrent() || best === undefined || bestHealth === undefined || !best.session.open) {
         this.resetRouteWins(runtime)
-        if (isCurrent() && !activeOk && activeHealth.failures < ROUTE_ACTIVE_FAILURE_THRESHOLD) {
-          this.scheduleRouteRetry()
+        if (isCurrent() && !activeOk) {
+          this.scheduleActiveRouteRetry(activeHealth.failures)
         }
         return
       }
@@ -2060,7 +2060,7 @@ export class DeviceMeshBroker {
         // One timeout can be transient congestion or packet loss. Re-check
         // quickly instead of moving a healthy session to a slower route.
         this.resetRouteWins(runtime)
-        this.scheduleRouteRetry()
+        this.scheduleActiveRouteRetry(activeHealth.failures)
         return
       }
       const switched = await this.switchRoute(
@@ -2304,10 +2304,17 @@ export class DeviceMeshBroker {
     this.routeRetryTimer.unref?.()
   }
 
-  /** Re-run the probe soon, so a single active-route timeout is resolved quickly. */
-  private scheduleRouteRetry(): void {
+  /**
+   * Re-check a failing active route soon: one timeout is retried at the fast
+   * cadence, and repeated failures with no usable candidate back off
+   * exponentially (capped at 60 s) instead of waiting for the regular 30 s tick.
+   */
+  private scheduleActiveRouteRetry(failures: number): void {
     const regular = this.routeProbeIntervalMs > 0 ? this.routeProbeIntervalMs : ROUTE_ACTIVE_RETRY_MS
-    this.scheduleRouteProbe(Math.min(ROUTE_ACTIVE_RETRY_MS, regular))
+    const base = Math.min(ROUTE_ACTIVE_RETRY_MS, regular)
+    const extraFailures = Math.max(0, failures - ROUTE_ACTIVE_FAILURE_THRESHOLD)
+    const delay = Math.min(base * 2 ** Math.min(extraFailures, 5), 60_000)
+    this.scheduleRouteProbe(delay)
   }
 
   private runScheduledRouteProbe(): void {
@@ -3182,7 +3189,9 @@ export class DeviceMeshBroker {
 
 /** Stable in-memory key for one cached endpoint (the relay `sid` stays out of it). */
 function endpointKey(endpoint: PairingEndpoint): string {
-  return `${endpoint.k}\u0000${endpoint.url}`
+  return endpoint.k === 'relay'
+    ? `relay\u0000${endpoint.url}\u0000${endpoint.sid}\u0000${String(endpoint.v)}`
+    : `direct\u0000${endpoint.url}`
 }
 
 /** Scheme + authority + path only: never expose query tokens or fragments in state/diagnostics. */
@@ -3200,9 +3209,9 @@ function publicEndpoint(url: string): string {
 }
 
 function publicRouteKey(key: string): string {
-  const separator = key.indexOf('\u0000')
-  if (separator < 0) return key
-  return `${key.slice(0, separator)} ${publicEndpoint(key.slice(separator + 1))}`
+  const [kind, url] = key.split('\u0000')
+  if (kind === undefined || url === undefined) return key
+  return `${kind} ${publicEndpoint(url)}`
 }
 
 function formatRtt(ms: number): string {

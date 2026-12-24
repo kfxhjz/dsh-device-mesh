@@ -107,7 +107,7 @@ window.__ModuleLoader__.load({
   `@deepseek-ai/dsh-client-ui-dockkit`。
 
 - 其他库会被内联进 bundle。除非它们确实是外壳提供的基础设施，否则不要把它们加入 `dsh.client.external`。
-- slot 名称和服务契约会跟随 DSH 版本变化。使用新 slot 时，请在受支持的 DSH 基线上确认它确实存在，并在缺失时优雅降级。参见 [docs/zh/development.zh.md](docs/zh/development.zh.md) 和 [docs/zh/DESIGN.zh.md §8.3](docs/zh/DESIGN.zh.md#83-本地--远程工作区)。
+- slot 名称和服务契约会跟随 DSH 版本变化。使用新 slot 时，请在受支持的 DSH 基线上确认它确实存在，并在缺失时优雅降级。参见 [docs/zh/development.zh.md](docs/zh/development.zh.md) 和 [docs/zh/DESIGN.zh.md §8.3](docs/zh/DESIGN.zh.md#83-主机级上下文)。
 
 ### 不要提交的内容
 

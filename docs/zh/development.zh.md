@@ -1,7 +1,7 @@
 # 开发与维护指南
 [English](../development.md) | 简体中文
 
-状态：适用于插件 `0.1.18`，面向 DSH `0.3.0-rc.2`。本指南面向构建、扩展、评审或发布该插件的人，涵盖仓库布局、DSH 打包与 client bundle 契约、本地开发回路、host 与 UI 集成接缝、测试、调试与发布。
+状态：适用于插件 `0.1.19`，面向 DSH `0.3.0-rc.2`。本指南面向构建、扩展、评审或发布该插件的人，涵盖仓库布局、DSH 打包与 client bundle 契约、本地开发回路、host 与 UI 集成接缝、测试、调试与发布。
 
 线路契约以[协议文档](PROTOCOL.zh.md)为规范；架构、安全理由与路线图见[设计文档](DESIGN.zh.md)。本指南说明如何在这份代码上工作，并链接到那些文档，而不是复述它们。
 
@@ -327,7 +327,7 @@ Devices 面板是**管理**界面：**本机**（身份、直连、relay）与**
 选择主机，并在原位置以只读镜像展示该主机的工作区与会话（行点击打开远程 portal）。
 DSH 原生的 `sidebar.workspaces` 是由 `ui-workspace` 独占的 single slot，原生工作区行
 不暴露第三方 slot。注入远程行意味着替换整棵树，并复制搜索、分组、拖拽、悬停卡片与
-会话创建。[设计文档 §8.3](DESIGN.zh.md#83-本地--远程工作区)记录了这一边界。
+会话创建。[设计文档 §8.3](DESIGN.zh.md#83-主机级上下文)记录了这一边界。
 
 干净的最终形态是上游 `ui-workspace` 增加一个小 slot：`sidebar.workspace.row.trailing`，
 让插件可以在原生工作区行上渲染设备徽标，并让两种 scope 都使用原生树。这大约是一个
@@ -380,9 +380,9 @@ DSH `0.3.0-rc.2` 和 `DSH_CLI=dsh` 运行。另有独立的 `e2e-relay` job 会�
 Windows 目前是 **CI 冒烟测试目标**，还不属于完整测试的运行矩阵。
 `.github/workflows/ci.yml` 中的 `check-windows` job 在 `windows-latest` 上使用
 Node.js 26，覆盖 build、typecheck、lint、脚本检查、单元/集成测试和打包检查；
-浏览器 E2E 与人工运行矩阵仍只在 Linux/macOS 上执行。剩余覆盖进度见
-[#9](https://github.com/kfxhjz/dsh-device-mesh/issues/9) 和
-[#15](https://github.com/kfxhjz/dsh-device-mesh/issues/15)。
+浏览器 E2E 与人工运行矩阵仍只在 Linux/macOS 上执行。当前以
+`check-windows` job 为跟踪点；Windows E2E/人工覆盖仍需后续 issue 跟进，暂不
+宣称完整支持。
 
 前置条件：Node.js `>=26.13.1`、npm、Git for Windows（CI 的部分 shell 片段使用
 Git Bash），以及如需调用 DSH CLI 插件命令则在 `PATH` 上安装 pnpm。在仓库根目录
@@ -414,7 +414,7 @@ PowerShell 检查。
   本地回环访问，切勿公开 portal 或 relay 端口。
 - 不要把生成的 `node_modules/`、`.test/`、`.npm-cache/`、`lib/` 和 `client.js`
   提交进仓库；依赖或源码变更后请重新 `npm run build`。
-- 如出现 Windows 专属失败，请在 issue #9 记录 Node/npm 版本与完整输出；在 E2E
+- 如出现 Windows 专属失败，请新建 issue 记录 Node/npm 版本与完整输出；在 E2E
   和人工检查覆盖前不要宣称 Windows 支持。
 
 发布工作流（`.github/workflows/release.yml`）通过 `npm run release:check` 运行同一套门槛，校验 `v*`

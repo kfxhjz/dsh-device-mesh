@@ -133,7 +133,7 @@ window.__ModuleLoader__.load({
 - Slot names and service contracts track the DSH version. When you use a new
   slot, verify it exists on the supported DSH baseline and degrade cleanly when
   it is absent. See [docs/development.md](docs/development.md#7-client-ui-integration-map)
-  and [docs/DESIGN.md §8.3](docs/DESIGN.md#83-local-vs-remote-workspaces).
+  and [docs/DESIGN.md §8.3](docs/DESIGN.md#83-host-as-the-app-wide-context).
 
 ### What not to commit
 

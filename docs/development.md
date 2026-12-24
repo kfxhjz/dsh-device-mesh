@@ -1,7 +1,7 @@
 # Development and Maintenance Guide
 [简体中文](zh/development.zh.md) | English
 
-Status: applies to plugin `0.1.18` against DSH `0.3.0-rc.2`. This guide is for people who build, extend, review
+Status: applies to plugin `0.1.19` against DSH `0.3.0-rc.2`. This guide is for people who build, extend, review
 or release the plugin. It covers the repository layout, DSH packaging and client-bundle contracts, the local
 loop, host and UI integration seams, testing, debugging and releases.
 
@@ -341,7 +341,7 @@ sessions in place of the native list (read-only; rows open the remote portal). D
 `sidebar.workspaces` is a single slot owned by `ui-workspace`, and native workspace rows expose no third-party
 slot. Injecting remote rows would mean replacing that tree and duplicating search, grouping, drag-and-drop,
 hover cards and session creation.
-[DESIGN.md §8.3](DESIGN.md#83-local-vs-remote-workspaces) records this boundary.
+[DESIGN.md §8.3](DESIGN.md#83-host-as-the-app-wide-context) records this boundary.
 
 The clean final form is a small upstream `ui-workspace` slot, `sidebar.workspace.row.trailing`, so a plugin
 can render a device badge on a native workspace row and use the native tree for both scopes. That is a roughly
@@ -395,9 +395,9 @@ Windows is currently a **CI smoke-test target**, not part of the fully tested
 runtime matrix. The `check-windows` job in `.github/workflows/ci.yml` runs on
 `windows-latest` with Node.js 26; it covers build, typecheck, lint, script
 checks, unit/integration tests and the pack check. Browser E2E and the manual
-runtime matrix remain Linux/macOS only. Track the remaining coverage in
-issues [#9](https://github.com/kfxhjz/dsh-device-mesh/issues/9) and
-[#15](https://github.com/kfxhjz/dsh-device-mesh/issues/15).
+runtime matrix remain Linux/macOS only. The `check-windows` job itself is the
+current tracking point; Windows E2E/manual coverage still needs a follow-up
+issue before full support can be claimed.
 
 Prerequisites: Node.js `>=26.13.1`, npm, Git for Windows (Git Bash is useful
 for the shell snippets CI uses), and pnpm on `PATH` if you invoke DSH CLI
@@ -432,8 +432,8 @@ Known differences and untested areas:
   `client.js` out of commits. Re-run `npm run build` after dependency or
   source changes.
 - If a Windows-only failure appears, record the Node/npm version and exact
-  output in issue #9; do not claim Windows support until E2E and manual checks
-  cover it.
+  output in a new issue; do not claim Windows support until E2E and manual
+  checks cover it.
 
 The release workflow (`.github/workflows/release.yml`) runs the same gate through `npm run release:check`,
 verifies that the `v*` tag matches `package.json`, writes `SHA256SUMS`, and publishes the tarball with release

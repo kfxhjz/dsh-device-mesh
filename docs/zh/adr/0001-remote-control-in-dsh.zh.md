@@ -42,7 +42,7 @@ cookie，并且从不暴露它；浏览器只持有 portal 作用域的能力 co
 `main` Devices 面板、`sidebar.panellist`、主机栏（DOM 注入）与
 `shell.overlay`。它展示本机、配对、已配对设备与远程工作区分组，并打开 portal。远程行
 绝不伪装成本地行；原生工作区行徽标要等上游提供 `ui-workspace` slot
-（[设计文档 §8.3](../DESIGN.zh.md#83-本地--远程工作区)）。
+（[设计文档 §8.3](../DESIGN.zh.md#83-主机级上下文)）。
 
 用替代方案的语言来说，最终交付的设计是**数据面选 B，UI 保真选 A**：Mesh 提供经过
 认证和加密的传输与受控元数据，portal 提供真正的远程 UI。它明确不是 **C**——在本地

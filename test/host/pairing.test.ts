@@ -150,6 +150,13 @@ describe('pairing: advertised route validation', () => {
     }))
     assert.throws(() => parseAdvertisedEndpoints(many), PairingError)
     assert.deepEqual(parseAdvertisedEndpoints(ENDPOINTS), ENDPOINTS)
+    const oversizedTicket = createPairingTicket({
+      identity: generateDeviceIdentity({ name: 'Too many routes' }),
+      endpoints: many,
+      token: Buffer.alloc(32, 9).toString('base64url'),
+      now: Date.now(),
+    })
+    assert.throws(() => parsePairingLink(oversizedTicket.link), PairingError)
   })
 })
 

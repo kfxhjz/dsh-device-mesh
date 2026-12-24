@@ -63,15 +63,15 @@ E2E 可选环境变量：
 
 ### 桌面 portal 浏览器
 
-2026-12-17（Chrome/Firefox）和 2026-12-24（WebKit）在 Ubuntu 24.04 上使用
-DSH 0.3.0-rc.2 和 playwright-core 1.65.2 验证。
+2026-12-24 在 GitHub Actions（`ubuntu-latest`）上使用 DSH 0.3.0-rc.2 和
+playwright-core 1.66.1 验证。
 测试配对两个临时 DSH 实例，打开 portal，检查远端界面，接收 `/api/remote.mux` 文本帧并读取配对设备的状态。
 
 | 浏览器 | 结果 |
 | --- | --- |
-| Chrome for Testing 159.0.8154.6 | 通过。CI 使用已安装的 Chrome。 |
-| Playwright Firefox 159.0 | 通过。CI 使用锁定版本的 Firefox。 |
-| Playwright WebKit 27.2（Linux） | 通过。CI 使用锁定版本的 WebKit，覆盖其缺少 Fetch Metadata 的兼容路径与非 Secure 回环 cookie。 |
+| Chrome 159.0.8154.58 | 通过。CI 使用已安装的 Chrome。 |
+| Playwright Firefox 162.0.1 | 通过。CI 使用锁定版本的 Firefox。 |
+| Playwright WebKit 27.2（Linux） | 通过。CI 使用锁定版本的 WebKit，覆盖其非 Secure 的 Lax 回环 cookie；缺少 Fetch Metadata 的 legacy bootstrap 路径由 controller 单元测试覆盖，而非该浏览器运行。 |
 
 安装[端到端测试依赖](CONTRIBUTING.zh.md)后，运行 `npm run test:ui` 验证 Chrome。
 其他浏览器先运行 `npx playwright-core install --with-deps firefox webkit`，再运行
@@ -96,7 +96,7 @@ CI 会运行 Chrome、Firefox 与 WebKit。本次未验证 Safari、iOS 或浏�
 - [ ] `npm pack` 产物装进临时 `DSH_HOME` 并成功启动一次：
 
   ```sh
-  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.18.tgz
+  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.19.tgz
   DSH_HOME=... dsh web --no-open --port 0
   ```
 

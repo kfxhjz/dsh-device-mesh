@@ -97,11 +97,15 @@ reasonable window (typically 90 days) before public disclosure.
   session to the person at the daemon. The default is never silent approval.
 - **The portal is loopback-only.** The controller-side portal binds
   `127.0.0.1` on an OS-assigned port and requires a 32-byte capability token
-  exchanged for an `HttpOnly; SameSite=None; Secure` cookie. Cookie-authenticated
-  HTTP requests must carry `Sec-Fetch-Site: same-origin` or `none`; a missing
-  header is rejected, so browsers without Fetch Metadata cannot use the portal.
-  The DSH Web cookie stays
-  in the daemon's memory and is never sent over the mesh.
+  exchanged for `HttpOnly` portal cookies: `SameSite=None; Secure` for the
+  Desktop `dsh-app:` iframe plus a `SameSite=Lax` loopback fallback for
+  WebKitGTK. Cookie-authenticated HTTP requests must carry
+  `Sec-Fetch-Site: same-origin` or `none`; legacy WebKitGTK requests without
+  that header are accepted only with an exact same-origin `Origin` or the
+  origin-only `Referer` produced by the portal's same-origin bootstrap.
+  Explicit `same-site`/`cross-site` metadata or a missing proof is rejected.
+  The DSH Web cookie stays in the daemon's memory and is never sent over the
+  mesh.
 - **Revocation is immediate; expiry is bounded.** Revoking or forgetting a
   device disconnects its live sessions and rejects future handshakes. Grant
   expiry is re-checked on every RPC and by a 30-second sweep, so an

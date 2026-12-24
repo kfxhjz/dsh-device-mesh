@@ -66,16 +66,16 @@ step; a single failed “remote prompt/approval” item blocks the release.
 
 ### Desktop portal browsers
 
-Tested on 2026-12-17 (Chrome/Firefox) and 2026-12-24 (WebKit) with Ubuntu 24.04,
-DSH 0.3.0-rc.2 and playwright-core 1.65.2.
+Tested on 2026-12-24 in GitHub Actions (`ubuntu-latest`) with DSH 0.3.0-rc.2 and
+playwright-core 1.66.1.
 The test pairs two disposable DSH homes, opens the portal, checks the remote shell,
 receives a text frame on `/api/remote.mux` and reads the paired daemon’s device state.
 
 | Browser | Result |
 | --- | --- |
-| Chrome for Testing 159.0.8154.6 | Passed. CI exercises installed Chrome. |
-| Playwright Firefox 159.0 | Passed. CI exercises the pinned Firefox build. |
-| Playwright WebKit 27.2 (Linux) | Passed. CI exercises the pinned WebKit build, including its legacy no-Fetch-Metadata path and non-Secure loopback cookie. |
+| Chrome 159.0.8154.58 | Passed. CI exercises installed Chrome. |
+| Playwright Firefox 162.0.1 | Passed. CI exercises the pinned Firefox build. |
+| Playwright WebKit 27.2 (Linux) | Passed. CI exercises the pinned WebKit build, including its non-Secure Lax loopback cookie. The legacy no-Fetch-Metadata bootstrap path is covered by controller unit tests rather than this browser run. |
 
 With the [E2E prerequisites](CONTRIBUTING.md#end-to-end-tests) installed, run
 `npm run test:ui` for Chrome. For the other two engines, run
@@ -105,7 +105,7 @@ Safari, iOS and minimum browser versions were not tested.
 - [ ] `npm pack` tarball installed into a throwaway `DSH_HOME` and booted once:
 
   ```sh
-  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.18.tgz
+  DSH_HOME=$(mktemp -d) dsh plugin --profile web add ./dsh-device-mesh-0.1.19.tgz
   DSH_HOME=... dsh web --no-open --port 0
   ```
 

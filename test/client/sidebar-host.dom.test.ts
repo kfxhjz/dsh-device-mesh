@@ -184,6 +184,10 @@ test('mounts the host bar above the native header and drives the switcher menu',
       remoteItem.querySelector('.dm-host-item-network-text')?.textContent,
       'host.networkTailscale 100.64.0.4:6767',
     )
+    assert.equal(
+      remoteItem.getAttribute('aria-label'),
+      'Studio, 293ms, host.networkTailscale 100.64.0.4:6767',
+    )
     assert.ok(remoteItem.querySelector('.dm-host-item-network svg'))
     const localItem = menu.querySelector('[data-dm-host-id="local"]')
     assert.ok(localItem)

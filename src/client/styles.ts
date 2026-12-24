@@ -687,7 +687,7 @@ textarea.dm-input { resize: vertical; min-height: 72px; }
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font: inherit;
-  box-shadow: var(--dsw-shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.22));
+  box-shadow: var(--dsw-shadow-lv3, 0 12px 32px rgba(0, 0, 0, 0.22));
 }
 .dm-confirm-dialog::backdrop { background: rgba(0, 0, 0, 0.32); }
 .dm-confirm-dialog-fallback {
@@ -934,7 +934,7 @@ textarea.dm-input { resize: vertical; min-height: 72px; }
   /* bg-l2 is a translucent layer; a dropdown must be opaque so native rows
      never show through it. */
   background: var(--dsw-alias-bg-base);
-  box-shadow: var(--dsw-shadow-l2);
+  box-shadow: var(--dsw-shadow-lv2);
 }
 .dm-host-menu-dialog {
   /* Top-layer <dialog>: no z-index or stacking context can cover it. */
