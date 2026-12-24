@@ -160,13 +160,18 @@ Controller side:
 - Binds `127.0.0.1` on an OS-assigned port and returns a URL with a 32-byte
   capability token; the first navigation trades it for an
   `HttpOnly; SameSite=None; Secure` cookie scoped to the portal (loopback is a
-  secure context, and the Desktop iframe is cross-site).
+  secure context, and the Desktop iframe is cross-site). A second
+  `SameSite=Lax` `HttpOnly` cookie without `Secure` covers legacy WebKitGTK
+  builds that reject a `Secure` cookie from plain HTTP loopback.
 - Forwards ordinary HTTP methods and WebSocket upgrades, enforces body/stream/idle
   limits, and strips credentials, hop-by-hop and forwarding headers.
 - Strips `Set-Cookie`, `X-Frame-Options` and CSP `frame-ancestors` so the
   controller page can embed the proxy, and rewrites same-origin redirects. A
   cookie-authenticated HTTP request must carry `Sec-Fetch-Site: same-origin` or
-  `none`; a missing header is rejected (Fetch Metadata is required).
+  `none`; legacy WebKitGTK builds that omit the header are accepted only with an
+  exact same-origin `Origin` or origin-only `Referer` obtained from the
+  same-origin bootstrap. An explicit `same-site`/`cross-site` value or missing
+  proof is rejected.
 
 Daemon side:
 
@@ -230,7 +235,7 @@ Trust boundaries:
 | Replay, reorder, tamper | Noise CipherState monotonic nonces; AEAD failure closes immediately; client nonce replay cache for 10 minutes. |
 | Impersonating a controller | Only a pinned controller signature is accepted; first contact needs explicit local approval. |
 | Lost device / revocation | `revokedAt` blocks handshakes, every RPC re-checks it, and revoke/forget closes live sessions immediately. A grant that expires while a session is open is closed by the 30 s sweep. Keys and `serverId` can be rotated. |
-| Local process opens the portal | Loopback bind, random port, 32-byte capability token, `HttpOnly; SameSite=None; Secure` cookie, exact `Host`/`Origin`/`Sec-Fetch-Site` fence (cookie requests without Fetch Metadata are rejected); no token/cookie logging. A local HTTP server the user visits can still read a host-scoped cookie server-side. |
+| Local process opens the portal | Loopback bind, random port, 32-byte capability token, `HttpOnly` portal cookies (`SameSite=None; Secure`, plus a `SameSite=Lax` loopback fallback), exact `Host`/`Origin` fence and same-origin Fetch Metadata or origin-only Referer proof; explicit cross-site/same-site metadata is rejected. A local HTTP server the user visits can still read a host-scoped cookie server-side. |
 | Credential leakage | Daemon DSH cookie is memory-only; private keys, tokens, nonces and handshake hashes never enter logs/audit; state files are `0600`. |
 | Resource exhaustion | Connection/stream/body/header caps, 64 inbound sessions (8 per controller), pairing-queue cap, heartbeat and idle timeouts, audit rotation. |
 | Relay operator or `serverId` thief | Encryption prevents reading or forgery; the residual risk is denial of service and session replacement, which the protocol cannot prevent at the relay. |
@@ -333,11 +338,14 @@ plugin bundle — a truncated bundle is what makes the remote shell show
 "Failed to load plugins" until a manual refresh.
 
 The iframe surface is used in both shells. Desktop renders on `dsh-app:`, so its
-loopback iframe is cross-site; the portal cookie is therefore
-`SameSite=None; Secure` (loopback is a secure context). A cross-site capability
-token entry gets a same-origin bootstrap page that stores the cookie. Every
-cookie-authenticated request is fenced to `same-origin`/`none`, and a request
-without Fetch Metadata is rejected. The remote
+loopback iframe is cross-site; the portal therefore issues a
+`SameSite=None; Secure` cookie (loopback is a secure context) plus a
+`SameSite=Lax` loopback cookie for WebKitGTK, which will not store a `Secure`
+cookie from plain HTTP. A cross-site or legacy no-Fetch-Metadata capability
+entry gets a same-origin bootstrap page that stores the cookie and performs a
+scripted same-origin navigation, producing an origin-only `Referer`. Every
+cookie-authenticated request is fenced to `same-origin`/`none`, or to that exact
+origin-only `Referer`/same-origin `Origin` when `Sec-Fetch-Site` is absent. The remote
 document is embedded with `?dm-embed=1`: the portal injects a small layout
 override that hides the remote copy of this plugin's host selector and mirror
 (so there is no nested host switcher) and reserves 76px above the remote New
@@ -395,10 +403,11 @@ panel is part of the controller shell.
 | Scan pairing QR (controller) | `BarcodeDetector` on Chromium | Same | Same | Planned / not implemented; `BarcodeDetector`/WebView behavior unverified. |
 | Recommended production mode | LAN/Tailscale, or relay with direct disabled | Relay common | Same as A | Not applicable (no mobile build). |
 
-Portal cookie authentication requires Fetch Metadata (`Sec-Fetch-Site`): supported
-controller browsers are Chromium 88+, Firefox 90+ and Safari 16.4+ (plus the
-Electron shell). Older browsers can pair and manage devices but cannot open the
-remote UI.
+Portal cookie authentication uses Fetch Metadata (`Sec-Fetch-Site`) when the
+browser sends it. Legacy WebKitGTK builds that omit the header use the
+same-origin bootstrap and origin-only Referer proof. The
+[release matrix](../RELEASE.md) records the Chrome, Firefox and WebKit builds
+exercised with the paired portal; Safari and minimum versions remain untested.
 
 Pairing is per **device identity**, not per class: any two devices can be
 paired in either direction, including two devices of the same class

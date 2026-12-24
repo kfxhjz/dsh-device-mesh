@@ -58,6 +58,26 @@ device class; record the OS/DSH version actually used).
 Note any failure with device, DSH version, logs (tokens removed) and the exact
 step; a single failed “remote prompt/approval” item blocks the release.
 
+### Desktop portal browsers
+
+Tested on 2026-12-17 (Chrome/Firefox) and 2026-12-24 (WebKit) with Ubuntu 24.04,
+DSH 0.3.0-rc.2 and playwright-core 1.65.2.
+The test pairs two disposable DSH homes, opens the portal, checks the remote shell,
+receives a text frame on `/api/remote.mux` and reads the paired daemon’s device state.
+
+| Browser | Result |
+| --- | --- |
+| Chrome for Testing 159.0.8154.6 | Passed. CI exercises installed Chrome. |
+| Playwright Firefox 159.0 | Passed. CI exercises the pinned Firefox build. |
+| Playwright WebKit 27.2 (Linux) | Passed. CI exercises the pinned WebKit build, including its legacy no-Fetch-Metadata path and non-Secure loopback cookie. |
+
+With the [E2E prerequisites](CONTRIBUTING.md#end-to-end-tests) installed, run
+`npm run test:ui` for Chrome. For the other two engines, run
+`npx playwright-core install --with-deps firefox webkit`, then
+`DSH_PORTAL_BROWSER=firefox npm run test:ui` or
+`DSH_PORTAL_BROWSER=webkit npm run test:ui`. CI runs Chrome, Firefox and WebKit.
+Safari, iOS and minimum browser versions were not tested.
+
 ## 3. Security sign-off
 
 - [ ] The security review findings classified Critical/High are fixed and their
@@ -114,9 +134,10 @@ step; a single failed “remote prompt/approval” item blocks the release.
   management stays in the remote UI. If a DSH upgrade changes the sidebar DOM the
   bar/mirror hide themselves and the Devices panel-list entry remains the fallback.
 - The portal cookie is host-scoped, not port-scoped: another local web server the
-  user visits can read it server-side. Cookie-authenticated portal requests also
-  require browser Fetch Metadata (`Sec-Fetch-Site`), so browsers that do not send
-  it cannot open the remote UI. Local processes are only partially trusted;
+  user visits can read it server-side. Cookie-authenticated portal requests
+  require either Fetch Metadata (`Sec-Fetch-Site`: same-origin/none) or, for
+  legacy WebKitGTK builds that omit it, an exact same-origin Origin or
+  origin-only Referer. Local processes are only partially trusted;
   close unused portal tabs. The remote UI also runs in the portal's loopback origin
   and can reach other loopback services (DSH's `/api` Origin fence protects the DSH
   API, other services may not be defended).

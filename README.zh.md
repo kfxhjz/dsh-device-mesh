@@ -62,9 +62,9 @@ DSH 设备网格是一个第三方 DSH 插件（host 插件 + Web client 插件�
 
 **D** 一行刻意保守：线上协议与 client 半边是平台无关的，但目前没有移动端构建，相机权限与后台保活也尚未适配。Android、iOS 与鸿蒙预计都能通过官方 DSH 移动外壳或 WebView 宿主加载同一套 Web client。
 
-**主控端浏览器要求：** portal 的 cookie 认证需要浏览器提供 Fetch Metadata
-（`Sec-Fetch-Site`）。支持 Chromium 88+、Firefox 90+、Safari 16.4+ 以及 Electron
-外壳。更旧的浏览器仍可配对和管理设备，但无法打开远程 UI，请改用受支持的主控端浏览器。
+**主控端浏览器要求：** portal 的 cookie 认证使用浏览器 Fetch Metadata
+（`Sec-Fetch-Site`）。缺少该头的旧版 WebKitGTK 可通过同源 bootstrap 与仅含 origin
+的 Referer 证明运行。已测试的桌面浏览器版本见[发布检查清单](RELEASE.zh.md)。
 
 ## 工作原理
 
@@ -294,7 +294,7 @@ docker run -d --name paseo-relay --restart unless-stopped --stop-timeout 30 \
 - **端到端加密。** 所有传输都运行 `Noise_NK_25519_ChaChaPoly_SHA256`，prologue 为 `dsh-mesh/1`。中继能看到路由元数据（`serverId`、connection id）、帧大小和时序，但看不到明文。
 - **身份钉扎。** 被控端的 Ed25519/X25519 公钥通过配对链接带外分发，并由主控端钉扎。公钥变化即意味着设备变化：请重新配对并核对告警。
 - **配对码就是控制权。** 配对链接是 10 分钟有效的一次性 bearer 凭据；主控端首次出示时令牌即被消费（发生在批准之前）。任何扫到它的人都可以请求控制；被控端仍要求本机确认并比对 SAS。请像对待密码一样对待二维码和链接，不要截图外发。
-- **回环 portal。** 主控端 portal 只绑定 `127.0.0.1` 的随机端口，并要求用 32 字节能力令牌换取 `HttpOnly; SameSite=None; Secure` cookie。portal 会校验精确 `Host`、同源浏览器请求（带 cookie 的请求必须提供 `Sec-Fetch-Site`：`same-origin` 或 `none`）与 WebSocket 升级的 `Origin`，并从转发请求中剥离能力令牌；不要把 portal 端口转发或反向代理出去。带 cookie 的 portal 请求要求浏览器提供 Fetch Metadata（`Sec-Fetch-Site`）；不发送该头的浏览器无法打开远程 UI。注意回环 cookie 按 host 共享、不按端口隔离：你访问的其他本机 Web 服务可能读到该 cookie，请把本机进程视为部分可信，并及时关闭不用的 portal 标签页。
+- **回环 portal。** 主控端 portal 只绑定 `127.0.0.1` 的随机端口，并要求用 32 字节能力令牌换取 `HttpOnly` cookie：桌面 `dsh-app:` iframe 使用 `SameSite=None; Secure`，WebKitGTK 另发一个 `SameSite=Lax` 回环 cookie（它不会从明文 HTTP `127.0.0.1` 保存 `Secure` cookie）。portal 会校验精确 `Host`、同源浏览器请求（带 cookie 的请求必须提供 `Sec-Fetch-Site`：`same-origin` 或 `none`；缺少该头的旧版 WebKitGTK 则必须提供精确的同源 `Origin` 或仅含 origin 的 `Referer`）与 WebSocket 升级的 `Origin`，并从转发请求中剥离能力令牌；不要把 portal 端口转发或反向代理出去。注意回环 cookie 按 host 共享、不按端口隔离：你访问的其他本机 Web 服务可能读到该 cookie，请把本机进程视为部分可信，并及时关闭不用的 portal 标签页。
 - **最小权限与撤销。** 当前版本保留但不接受 `view` 授权（审批时直接拒绝）；portal 需要不受限的 `control` 授权；撤销会立即断开会话与 portal，授权过期会在 30 秒清扫周期内生效。
 - **撤销与审计。** 可以在远程设备面板撤销任意已配对设备；撤销会立即断开会话并拒绝后续握手。配对、连接、撤销和 portal 打开事件都会审计，但不记录消息内容、令牌或 cookie。
 - **受信任的 host 代码。** DSH host 插件以受信任的 Node.js 代码运行在 DSH 进程内。安装本插件等同于运行它的代码；只安装你信任的构建。

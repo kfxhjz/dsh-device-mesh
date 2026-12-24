@@ -7,6 +7,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Tests
+
+- Verify the paired portal in Chrome, Firefox and WebKit, including a received remote text frame and a device-state read. CI runs all three engines.
+
+### Fixed
+
+- WebKitGTK browsers can now open the paired portal. They omit Fetch Metadata
+  and reject a `Secure` cookie set from plain HTTP `127.0.0.1`, which caused the
+  post-token document request to return HTTP 403. The token exchange now uses a
+  same-origin scripted bootstrap with an origin-only `Referer` for browsers
+  without `Sec-Fetch-Site`, and also issues a `SameSite=Lax` `HttpOnly` loopback
+  cookie. Requests with an explicit cross-site/same-site metadata or without a
+  same-origin proof are still rejected.
+
 ## 0.1.18 - 2026-12-24
 
 ### Added

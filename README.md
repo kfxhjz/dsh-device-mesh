@@ -97,10 +97,9 @@ expected to load the same Web client half through the official DSH mobile shell
 or a WebView host.
 
 **Browser requirement for the controller:** the portal's cookie authentication
-needs browser Fetch Metadata (`Sec-Fetch-Site`). Supported: Chromium 88+,
-Firefox 90+, Safari 16.4+ and the Electron shell. Older browsers can still pair
-and manage devices, but cannot open the remote UI; use a supported controller
-browser instead.
+uses browser Fetch Metadata (`Sec-Fetch-Site`). Legacy WebKitGTK builds that omit
+it are supported through a same-origin bootstrap and origin-only Referer proof.
+See the [release matrix](RELEASE.md) for the tested desktop browsers.
 
 ## How it works
 
@@ -453,8 +452,10 @@ Operational notes:
   means a changed device: re-pair and verify the warning.
 - **Portal isolation.** The portal binds loopback, requires the exact `Host`,
   checks same-origin browser requests (cookie-authenticated requests must carry
-  `Sec-Fetch-Site`: `same-origin` or `none`) and the portal `Origin` on WebSocket
-  upgrades, and strips the one-time capability token from forwarded requests.
+  `Sec-Fetch-Site`: `same-origin` or `none`, or for legacy WebKitGTK without it
+  an exact same-origin `Origin` or origin-only `Referer`) and the portal
+  `Origin` on WebSocket upgrades, and strips the one-time capability token from
+  forwarded requests.
 - **Least privilege and revocation.** `view` grants are reserved and rejected by
   the current release; portal access requires an unrestricted `control` grant;
   revocation/expiry closes live sessions and portals (within the 30-second grant
@@ -465,14 +466,16 @@ Operational notes:
   local approval and SAS comparison. Treat the QR code and link like a password,
   and never post a screenshot of them.
 - **Loopback portal.** The controller-side portal binds to `127.0.0.1` on a
-  random port and requires a 32-byte capability token exchanged for an
-  `HttpOnly; SameSite=None; Secure` cookie. Loopback cookies are host-scoped, not
+  random port and requires a 32-byte capability token exchanged for `HttpOnly`
+  portal cookies: `SameSite=None; Secure` for the Desktop `dsh-app:` iframe and a
+  `SameSite=Lax` loopback variant for WebKitGTK, which will not store a `Secure`
+  cookie from plain HTTP `127.0.0.1`. Loopback cookies are host-scoped, not
   port-scoped: another local web server you visit can read the cookie server-side,
   so treat local processes as partially trusted and close unused portal tabs.
   Never port-forward or reverse-proxy the portal. Cookie-authenticated portal
-  requests require browser Fetch Metadata (`Sec-Fetch-Site`); browsers that do
-  not send it cannot open the remote UI (Chromium/Electron on the supported
-  matrix does).
+  requests require browser Fetch Metadata (`Sec-Fetch-Site`); legacy WebKitGTK
+  builds that omit it must prove a same-origin traversal with an exact
+  same-origin `Origin` or origin-only `Referer`.
 - **Revocation and audit.** Each paired device can be revoked from the Devices
   panel; revocation disconnects the session and blocks future handshakes. Pairing,
   connection, revocation and portal-open events are audited without message

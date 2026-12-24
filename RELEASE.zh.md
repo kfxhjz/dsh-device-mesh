@@ -56,6 +56,23 @@ E2E 可选环境变量：
 失败时记录设备、DSH 版本、脱敏日志与具体步骤；**"远端 prompt/审批"任一项失败即
 阻塞发布**。
 
+### 桌面 portal 浏览器
+
+2026-12-17（Chrome/Firefox）和 2026-12-24（WebKit）在 Ubuntu 24.04 上使用
+DSH 0.3.0-rc.2 和 playwright-core 1.65.2 验证。
+测试配对两个临时 DSH 实例，打开 portal，检查远端界面，接收 `/api/remote.mux` 文本帧并读取配对设备的状态。
+
+| 浏览器 | 结果 |
+| --- | --- |
+| Chrome for Testing 159.0.8154.6 | 通过。CI 使用已安装的 Chrome。 |
+| Playwright Firefox 159.0 | 通过。CI 使用锁定版本的 Firefox。 |
+| Playwright WebKit 27.2（Linux） | 通过。CI 使用锁定版本的 WebKit，覆盖其缺少 Fetch Metadata 的兼容路径与非 Secure 回环 cookie。 |
+
+安装[端到端测试依赖](CONTRIBUTING.zh.md)后，运行 `npm run test:ui` 验证 Chrome。
+其他浏览器先运行 `npx playwright-core install --with-deps firefox webkit`，再运行
+`DSH_PORTAL_BROWSER=firefox npm run test:ui` 或 `DSH_PORTAL_BROWSER=webkit npm run test:ui`。
+CI 会运行 Chrome、Firefox 与 WebKit。本次未验证 Safari、iOS 或浏览器最低版本。
+
 ## 3. 安全签收
 
 - [ ] 安全审查中 Critical/High 项已修复，且对应回归测试通过。
@@ -100,8 +117,9 @@ E2E 可选环境变量：
   没有插件 slot）。远程行只打开远程控制 portal，工作区/会话管理仍在远端 UI 中完成。
   如果 DSH 升级改变侧栏 DOM，它会自动隐藏，仍可从左栏的「远程设备」面板入口进入。
 - portal cookie 按 host 共享、不按端口隔离：用户访问的其他本机 Web 服务能在服务端读到
-  它。带 cookie 的 portal 请求还要求浏览器提供 Fetch Metadata（`Sec-Fetch-Site`），
-  不发送该头的浏览器无法打开远程 UI。本机进程只应视为部分可信，请关闭不用的 portal 标签页。远端 UI 也运行在 portal
+  它。带 cookie 的 portal 请求要求 Fetch Metadata（`Sec-Fetch-Site`: same-origin/none），
+  或在旧版 WebKitGTK 缺少该头时要求精确的同源 Origin 或仅含 origin 的 Referer。
+  本机进程只应视为部分可信，请关闭不用的 portal 标签页。远端 UI 也运行在 portal
   的回环源中，可访问其他回环服务（DSH 的 `/api` Origin 围栏保护 DSH API，其他服务未必
   有同等防护）。
 - 远程工作区列表最多 100 个工作区 / 200 个会话，超出时会标记为已截断；大用量用户请
