@@ -157,6 +157,8 @@ export interface BrokerOptions {
    * Defaults to {@link ROUTE_PROBE_TIMEOUT_MS}; tests shorten it.
    */
   readonly routeProbeTimeoutMs?: number
+  /** Monotonic clock for RTT samples; defaults to `performance.now`. */
+  readonly rttNow?: () => number
 }
 
 /** Smoothed RTT and probe bookkeeping for one cached endpoint. */
@@ -318,6 +320,7 @@ export class DeviceMeshBroker {
   private readonly logger: MeshLogger
   private readonly appVersion: string
   private readonly now: () => number
+  private readonly rttNow: () => number
   private readonly offline: boolean
   private readonly sessionPingIntervalMs: number
   private readonly heartbeatDeadAfter: number
@@ -382,6 +385,7 @@ export class DeviceMeshBroker {
     this.logger = options.logger ?? silentLogger
     this.appVersion = options.appVersion ?? '0.0.0'
     this.now = options.now ?? Date.now
+    this.rttNow = options.rttNow ?? (() => performance.now())
     this.offline = options.offline ?? false
     // Both are test seams on a public options object: a zero/NaN interval
     // would busy-loop the timer, so floor them instead of trusting the caller.
@@ -1965,7 +1969,7 @@ export class DeviceMeshBroker {
     const expectedEpoch = runtime.epoch
     const activeKey = endpointKey(activeEndpoint)
     const activeHealth = this.routeHealthFor(runtime, activeEndpoint)
-    const activeRtt = await measureSessionRtt(session, this.routeProbeTimeoutMs)
+    const activeRtt = await measureSessionRtt(session, this.routeProbeTimeoutMs, this.rttNow)
     const activeOk = activeRtt !== undefined && session.open
     const nowMs = this.now()
     if (activeOk) this.recordRouteSuccess(activeHealth, activeRtt, nowMs)
@@ -2163,7 +2167,7 @@ export class DeviceMeshBroker {
     endpoint: PairingEndpoint,
     signal: AbortSignal,
   ): Promise<{ readonly session: MeshSession; readonly rttMs: number } | undefined> {
-    const startedAt = performance.now()
+    const startedAt = this.rttNow()
     const session = await this.connectEndpoint(peer, endpoint, signal, true)
     if (session === undefined) return undefined
     if (signal.aborted) {
@@ -2174,8 +2178,8 @@ export class DeviceMeshBroker {
     signal.addEventListener('abort', abortPing, { once: true })
     let rttMs: number | undefined
     try {
-      const remaining = Math.max(1, this.routeProbeTimeoutMs - (performance.now() - startedAt))
-      rttMs = await measureSessionRtt(session, Math.min(this.routeProbeTimeoutMs, remaining))
+      const remaining = Math.max(1, this.routeProbeTimeoutMs - (this.rttNow() - startedAt))
+      rttMs = await measureSessionRtt(session, Math.min(this.routeProbeTimeoutMs, remaining), this.rttNow)
     } finally {
       signal.removeEventListener('abort', abortPing)
     }
@@ -3206,11 +3210,15 @@ function formatRtt(ms: number): string {
 }
 
 /** RTT of one application ping, or `undefined` when it did not answer in time. */
-async function measureSessionRtt(session: MeshSession, timeoutMs: number): Promise<number | undefined> {
-  const startedAt = performance.now()
+async function measureSessionRtt(
+  session: MeshSession,
+  timeoutMs: number,
+  now: () => number,
+): Promise<number | undefined> {
+  const startedAt = now()
   try {
     await session.ping(Math.max(1, Math.floor(timeoutMs)))
-    return Math.max(0, performance.now() - startedAt)
+    return Math.max(0, now() - startedAt)
   } catch {
     return undefined
   }

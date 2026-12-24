@@ -179,6 +179,8 @@ async function makeBroker(options: {
   readonly routeProbeIntervalMs?: number
   /** Per-candidate dial + auth + ping budget. */
   readonly routeProbeTimeoutMs?: number
+  /** Monotonic RTT clock for deterministic latency tests. */
+  readonly rttNow?: () => number
   /** Session heartbeat responder, shared by every fake session. */
   readonly ping?: () => Promise<number>
   /** Simulated active portal traffic for a controlled device (defers switching). */
@@ -293,6 +295,7 @@ async function makeBroker(options: {
     ...(options.routeProbeTimeoutMs !== undefined
       ? { routeProbeTimeoutMs: options.routeProbeTimeoutMs }
       : {}),
+    ...(options.rttNow !== undefined ? { rttNow: options.rttNow } : {}),
     ...(options.pairingApprovalTimeoutMs !== undefined
       ? { pairingApprovalTimeoutMs: options.pairingApprovalTimeoutMs }
       : {}),
@@ -2007,6 +2010,7 @@ describe('broker: periodic route RTT probing', () => {
       readonly onRelayAbort?: () => void
       readonly beforeConnect?: (kind: 'direct' | 'relay', deviceId: string) => Promise<void> | void
       readonly rpc?: (method: string, params: unknown) => unknown
+      readonly latencyClock?: { advance(deltaMs: number): void }
     } = {},
   ): {
     readonly connector: ControllerSessionConnector
@@ -2037,7 +2041,8 @@ describe('broker: periodic route RTT probing', () => {
         const session = new FakeMeshSession({
           ping: async () => {
             const ms = delay(kind)
-            if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms))
+            if (hooks.latencyClock !== undefined) hooks.latencyClock.advance(ms)
+            else if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms))
             if (hooks.failPing?.(kind, deviceId) === true) throw new Error('ping timed out')
             hooks.onPing?.(kind, deviceId)
             return 0
@@ -2117,9 +2122,14 @@ describe('broker: periodic route RTT probing', () => {
   })
 
   it('does not switch for a marginal improvement inside the hysteresis band', async () => {
-    const { connector, created } = probeConnector(kind => (kind === 'relay' ? 44 : 50))
+    // Use a deterministic RTT clock: real Windows timer granularity can make a
+    // 6 ms "improvement" look >20% faster and flake this hysteresis assertion.
+    let rtt = 0
+    const clock = { advance: (deltaMs: number) => { rtt += deltaMs } }
+    const { connector, created } = probeConnector(kind => (kind === 'relay' ? 44 : 50), { latencyClock: clock })
     const fixture = await makeBroker({
       connector,
+      rttNow: () => rtt,
       routeProbeIntervalMs: 80,
       routeProbeTimeoutMs: 600,
     })
