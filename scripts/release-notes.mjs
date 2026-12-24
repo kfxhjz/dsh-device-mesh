@@ -2,12 +2,14 @@
 /**
  * Build `release-body.md` for a tagged GitHub release.
  *
- * The body is generated from the version's `CHANGELOG.md` section so the release
- * page and the changelog cannot drift. It also embeds the tarball SHA-256 and the
- * install command, which `RELEASE.md` requires in every release note.
+ * The body is generated from the version's English and Chinese `CHANGELOG.md`
+ * sections, and embeds the matching `RELEASE.md` / `RELEASE.zh.md` known
+ * limitations plus the tarball SHA-256 and install command. It mirrors the
+ * bilingual DeepSeek Harness release-note layout with `#cn-v...` / `#en-v...`
+ * jump links and matching heading anchors.
  *
  * Usage: node scripts/release-notes.mjs [--tarball <path>]
- * Reads:  package.json, CHANGELOG.md, RELEASE.md
+ * Reads:  package.json, CHANGELOG.md, CHANGELOG.zh.md, RELEASE.md, RELEASE.zh.md
  * Writes: release-body.md
  */
 import { createHash } from 'node:crypto'
@@ -26,46 +28,65 @@ if (typeof tag === 'string' && tag.length > 0 && tag !== `v${version}`) {
   console.error(`release tag ${tag} does not match package.json version v${version}`)
   process.exit(1)
 }
-const changelog = await readFile('CHANGELOG.md', 'utf8')
-const lines = changelog.split('\n')
-const start = lines.findIndex(line => line.startsWith(`## ${version} `) || line === `## ${version}`)
-if (checkTagOnly) {
-  if (start === -1) {
-    console.error(`CHANGELOG.md has no "## ${version} - <date>" section`)
-    process.exit(1)
-  }
-  process.stdout.write(`release tag v${version} matches package.json and CHANGELOG.md has its section\n`)
-  process.exit(0)
-}
-if (start === -1) {
-  console.error(`CHANGELOG.md has no "## ${version} - <date>" section`)
-  process.exit(1)
-}
-let end = lines.length
-for (let index = start + 1; index < lines.length; index += 1) {
-  if (lines[index]?.startsWith('## ')) {
-    end = index
-    break
-  }
-}
-const section = lines.slice(start + 1, end).join('\n').trim()
 
-const releaseDoc = await readFile('RELEASE.md', 'utf8')
-const releaseLines = releaseDoc.split('\n')
-const limitationsStart = releaseLines.findIndex(line =>
-  line.startsWith('## 5. Known limitations to repeat in every release note'))
-let limitationsEnd = releaseLines.length
-if (limitationsStart !== -1) {
-  for (let index = limitationsStart + 1; index < releaseLines.length; index += 1) {
-    if (releaseLines[index]?.startsWith('## ')) {
-      limitationsEnd = index
+/** Slice a `## <heading>` section up to the next level-two heading. */
+function levelTwoSection(lines, start) {
+  if (start === -1) return ''
+  let end = lines.length
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (lines[index]?.startsWith('## ')) {
+      end = index
       break
     }
   }
+  return lines.slice(start + 1, end).join('\n').trim()
 }
-const knownLimitations = limitationsStart === -1
-  ? 'See RELEASE.md §5 for the canonical known-limitations list.'
-  : releaseLines.slice(limitationsStart + 1, limitationsEnd).join('\n').trim()
+
+/** Find `## <version> - <date>` or `## <version>` in a changelog. */
+function versionSection(text) {
+  const lines = text.split('\n')
+  const start = lines.findIndex(line => line.startsWith(`## ${version} `) || line === `## ${version}`)
+  return levelTwoSection(lines, start)
+}
+
+/** Find the known-limitations section in the matching release checklist. */
+function knownLimitations(text, heading) {
+  const lines = text.split('\n')
+  const start = lines.findIndex(line => line === heading)
+  return levelTwoSection(lines, start)
+}
+
+const [changelogEn, changelogZh, releaseEn, releaseZh] = await Promise.all([
+  readFile('CHANGELOG.md', 'utf8'),
+  readFile('CHANGELOG.zh.md', 'utf8'),
+  readFile('RELEASE.md', 'utf8'),
+  readFile('RELEASE.zh.md', 'utf8'),
+])
+const section = versionSection(changelogEn)
+const sectionZh = versionSection(changelogZh)
+const knownLimitationsEn = knownLimitations(releaseEn, '## 5. Known limitations to repeat in every release note')
+const knownLimitationsZh = knownLimitations(releaseZh, '## 5. 每次 release notes 都要重复的已知限制')
+
+if (checkTagOnly) {
+  if (section === '') {
+    console.error(`CHANGELOG.md has no "## ${version} - <date>" section`)
+    process.exit(1)
+  }
+  if (sectionZh === '') {
+    console.error(`CHANGELOG.zh.md has no "## ${version} - <date>" section`)
+    process.exit(1)
+  }
+  process.stdout.write(`release tag v${version} matches package.json; English and Chinese changelog and RELEASE sections are present\n`)
+  process.exit(0)
+}
+if (section === '' || sectionZh === '') {
+  console.error(`CHANGELOG.md and CHANGELOG.zh.md must both have a "## ${version} - <date>" section`)
+  process.exit(1)
+}
+if (knownLimitationsEn === '' || knownLimitationsZh === '') {
+  console.error('RELEASE.md and RELEASE.zh.md must both have their §5 known-limitations section')
+  process.exit(1)
+}
 
 let tarball = `dsh-device-mesh-${version}.tgz`
 let checksum = ''
@@ -81,7 +102,44 @@ if (tarballFlag !== -1) {
   checksum = createHash('sha256').update(bytes).digest('hex')
 }
 
-const body = `## dsh-device-mesh ${version}
+const checksumLine = checksum === '' ? '' : `**SHA-256:** \`${checksum}\`\n\n`
+const anchor = `v${version}`
+const body = `[中文](#cn-${anchor}) | [English](#en-${anchor})
+
+<h3 id="cn-${anchor}">dsh-device-mesh ${version}</h3>
+
+将附件 tarball 安装到 DSH profile，无需构建：
+
+\`\`\`sh
+dsh plugin --profile <profile> add ./${tarball}
+\`\`\`
+
+安装后重新构建并重启 DSH。\`$DSH_HOME/device-mesh/\` 下的设备身份与配对在升级后保留。
+环境要求、配对与 relay 配置：https://github.com/kfxhjz/dsh-device-mesh/blob/main/README.zh.md
+
+${checksumLine}### 已测试平台矩阵
+
+- Linux 桌面与 Linux 服务端：直连（LAN/Tailscale）与 paseo-relay
+- macOS 桌面：直连与 paseo-relay
+- Windows：CI 仅覆盖 build、typecheck、lint、单元测试与打包；浏览器 E2E 与人工运行时矩阵尚未测试
+- Android / iOS / 鸿蒙：尚无构建；主控端是 Web client
+
+### 变更
+
+${sectionZh}
+
+### 已知限制
+
+${knownLimitationsZh}
+
+完整清单见 [v${version} 的 RELEASE.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/v${version}/RELEASE.zh.md#5-每次-release-notes-都要重复的已知限制)。
+本项目尚未经过独立第三方安全审计；在将设备暴露到不受信任网络之前，请阅读
+[SECURITY.zh.md](https://github.com/kfxhjz/dsh-device-mesh/blob/main/SECURITY.zh.md)
+的威胁模型与加固清单。
+
+---
+
+<h3 id="en-${anchor}">dsh-device-mesh ${version}</h3>
 
 Install the attached tarball into a DSH profile; no build step is needed:
 
@@ -93,7 +151,7 @@ Rebuild and restart DSH after installing. Device identity and pairings under
 \`$DSH_HOME/device-mesh/\` are preserved across upgrades. Requirements, pairing
 and relay setup: https://github.com/kfxhjz/dsh-device-mesh/blob/main/README.md
 
-${checksum === '' ? '' : `**SHA-256:** \`${checksum}\`\n\n`}### Tested platform matrix
+${checksumLine}### Tested platform matrix
 
 - Linux desktop and Linux server: direct (LAN/Tailscale) and paseo-relay
 - macOS desktop: direct and paseo-relay
@@ -106,7 +164,7 @@ ${section}
 
 ### Known limitations
 
-${knownLimitations}
+${knownLimitationsEn}
 
 The canonical list lives in [RELEASE.md at v${version}](https://github.com/kfxhjz/dsh-device-mesh/blob/v${version}/RELEASE.md#5-known-limitations-to-repeat-in-every-release-note).
 This project has not undergone an independent third-party security audit; review
@@ -116,4 +174,4 @@ before exposing a device to an untrusted network.
 `
 
 await writeFile('release-body.md', body)
-process.stdout.write(`wrote release-body.md for v${version}${checksum === '' ? '' : ` (sha256 ${checksum})`}\n`)
+process.stdout.write(`wrote bilingual release-body.md for v${version}${checksum === '' ? '' : ` (sha256 ${checksum})`}\n`)

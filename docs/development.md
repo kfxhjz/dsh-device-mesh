@@ -437,7 +437,8 @@ Known differences and untested areas:
 
 The release workflow (`.github/workflows/release.yml`) runs the same gate through `npm run release:check`,
 verifies that the `v*` tag matches `package.json`, writes `SHA256SUMS`, and publishes the tarball with release
-notes generated from `CHANGELOG.md` by `scripts/release-notes.mjs`.
+notes generated from `CHANGELOG.md` + `CHANGELOG.zh.md` (and the matching
+`RELEASE.md` + `RELEASE.zh.md` known-limitations sections) by `scripts/release-notes.mjs`.
 
 Tests must not require a real `$DSH_HOME`, a network peer or a camera. Generate fixtures at test time under a
 temporary directory. Never paste real device names, LAN addresses, host IDs, pairing links or tokens into a

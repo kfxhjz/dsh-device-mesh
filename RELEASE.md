@@ -113,7 +113,8 @@ Safari, iOS and minimum browser versions were not tested.
       platform matrix, known limitations). The tag pushes
       `.github/workflows/release.yml`, which verifies the tag against
       `package.json`, reruns the gate, writes `SHA256SUMS`, and generates the
-      release body from `CHANGELOG.md`.
+      bilingual release body from `CHANGELOG.md` + `CHANGELOG.zh.md` and the
+      matched `RELEASE.md` + `RELEASE.zh.md` known-limitations sections.
 - [ ] Publish to npm. The workflow publishes automatically through npm
       **trusted publishing** (GitHub OIDC); no `NPM_TOKEN` secret is used. The
       package's Trusted Publisher must list repository

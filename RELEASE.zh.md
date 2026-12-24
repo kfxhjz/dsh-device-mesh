@@ -102,7 +102,8 @@ CI 会运行 Chrome、Firefox 与 WebKit。本次未验证 Safari、iOS 或浏�
 
 - [ ] 打 `v0.1.x` tag 并发布 release notes（安装命令、校验和、平台矩阵、已知限制）。
       推送 tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `package.json`、重跑
-      门槛、生成 `SHA256SUMS`，并从 `CHANGELOG.md` 生成 release body。
+      门槛、生成 `SHA256SUMS`，并从 `CHANGELOG.md` + `CHANGELOG.zh.md` 以及
+      `RELEASE.md` + `RELEASE.zh.md` 对应已知限制小节生成双语 release body。
 - [ ] 发布到 npm。工作流通过 npm **trusted publishing**（GitHub OIDC）自动发布，
       不再使用 `NPM_TOKEN` secret。npm 包的 Trusted Publisher 必须配置仓库
       `kfxhjz/dsh-device-mesh` 和工作流文件 `release.yml`。兜底方式是在干净的

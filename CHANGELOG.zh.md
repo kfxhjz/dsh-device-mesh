@@ -9,6 +9,12 @@
 
 ## Unreleased
 
+### 文档（Documentation）
+
+- GitHub release notes 现在像 DeepSeek Harness 一样支持中英文：顶部的语言跳转
+  链接与 `cn-v...` / `en-v...` 锚点、安装说明、已测试平台矩阵、变更日志和已知
+  限制都提供中英双语，并从两份 changelog 与两份 release 清单生成。
+
 ## 0.1.19 - 2026-12-24
 
 ### 安全（Security）

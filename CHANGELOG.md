@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Documentation
+
+- GitHub release notes are now bilingual, mirroring DeepSeek Harness: jump
+  links and matching `cn-v...` / `en-v...` anchors, install instructions,
+  tested-platform matrix, changelog and known limitations in both Chinese and
+  English, generated from both changelogs and both release checklists.
+
 ## 0.1.19 - 2026-12-24
 
 ### Security

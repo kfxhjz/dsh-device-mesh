@@ -418,8 +418,9 @@ PowerShell 检查。
   和人工检查覆盖前不要宣称 Windows 支持。
 
 发布工作流（`.github/workflows/release.yml`）通过 `npm run release:check` 运行同一套门槛，校验 `v*`
-tag 与 `package.json` 版本一致，生成 `SHA256SUMS`，并用 `scripts/release-notes.mjs` 从 `CHANGELOG.md`
-生成发布说明后发布 tarball。
+tag 与 `package.json` 版本一致，生成 `SHA256SUMS`，并用 `scripts/release-notes.mjs` 从
+`CHANGELOG.md` + `CHANGELOG.zh.md`（以及 `RELEASE.md` + `RELEASE.zh.md` 对应已知限制小节）
+生成双语发布说明后发布 tarball。
 
 测试不得依赖真实的 `$DSH_HOME`、网络对端或相机。在测试时于临时目录下生成 fixture。
 绝不要把真实设备名、LAN 地址、host ID、配对链接或令牌粘贴进 fixture。
