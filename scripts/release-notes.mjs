@@ -8,7 +8,7 @@
  * bilingual DeepSeek Harness release-note layout with `#cn-v...` / `#en-v...`
  * jump links and matching heading anchors.
  *
- * Usage: node scripts/release-notes.mjs [--tarball <path>]
+ * Usage: node scripts/release-notes.mjs [--tarball <path> | --sha256 <hex>]
  * Reads:  package.json, CHANGELOG.md, CHANGELOG.zh.md, RELEASE.md, RELEASE.zh.md
  * Writes: release-body.md
  */
@@ -91,6 +91,11 @@ if (knownLimitationsEn === '' || knownLimitationsZh === '') {
 let tarball = `dsh-device-mesh-${version}.tgz`
 let checksum = ''
 const tarballFlag = process.argv.indexOf('--tarball')
+const shaFlag = process.argv.indexOf('--sha256')
+if (tarballFlag !== -1 && shaFlag !== -1) {
+  console.error('use either --tarball or --sha256, not both')
+  process.exit(1)
+}
 if (tarballFlag !== -1) {
   const value = process.argv[tarballFlag + 1]
   if (value === undefined) {
@@ -100,10 +105,25 @@ if (tarballFlag !== -1) {
   tarball = basename(value)
   const bytes = await readFile(value)
   checksum = createHash('sha256').update(bytes).digest('hex')
+} else if (shaFlag !== -1) {
+  const value = process.argv[shaFlag + 1]
+  if (value === undefined || !/^[0-9a-f]{64}$/iu.test(value)) {
+    console.error('--sha256 needs a 64-character hex digest')
+    process.exit(1)
+  }
+  checksum = value.toLowerCase()
 }
 
 const checksumLine = checksum === '' ? '' : `**SHA-256:** \`${checksum}\`\n\n`
 const anchor = `v${version}`
+// Keep historical release notes faithful when backfilling from older tags:
+// only newer release checklists mention the Windows CI smoke-test job.
+const windowsLineEn = releaseEn.includes('check-windows')
+  ? '- Windows: CI covers build, typecheck, lint, unit tests and packing only; browser E2E and the manual runtime matrix are not yet tested'
+  : '- Windows: not in the tested matrix'
+const windowsLineZh = releaseZh.includes('check-windows')
+  ? '- Windows：CI 仅覆盖 build、typecheck、lint、单元测试与打包；浏览器 E2E 与人工运行时矩阵尚未测试'
+  : '- Windows：不在测试矩阵内'
 const body = `[中文](#cn-${anchor}) | [English](#en-${anchor})
 
 <h3 id="cn-${anchor}">dsh-device-mesh ${version}</h3>
@@ -121,7 +141,7 @@ ${checksumLine}### 已测试平台矩阵
 
 - Linux 桌面与 Linux 服务端：直连（LAN/Tailscale）与 paseo-relay
 - macOS 桌面：直连与 paseo-relay
-- Windows：CI 仅覆盖 build、typecheck、lint、单元测试与打包；浏览器 E2E 与人工运行时矩阵尚未测试
+${windowsLineZh}
 - Android / iOS / 鸿蒙：尚无构建；主控端是 Web client
 
 ### 变更
@@ -155,7 +175,7 @@ ${checksumLine}### Tested platform matrix
 
 - Linux desktop and Linux server: direct (LAN/Tailscale) and paseo-relay
 - macOS desktop: direct and paseo-relay
-- Windows: CI covers build, typecheck, lint, unit tests and packing only; browser E2E and the manual runtime matrix are not yet tested
+${windowsLineEn}
 - Android / iOS / HarmonyOS: no build yet; the controller half is a Web client
 
 ### Changes

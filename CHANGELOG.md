@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   links and matching `cn-v...` / `en-v...` anchors, install instructions,
   tested-platform matrix, changelog and known limitations in both Chinese and
   English, generated from both changelogs and both release checklists.
+- Backfilled all older releases from v0.1.0 through v0.1.18 using each tag's
+  own changelog, release checklist, platform status and original tarball
+  checksum; tags and release assets were not modified.
 
 ## 0.1.19 - 2026-12-24
 

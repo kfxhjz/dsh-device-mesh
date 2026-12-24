@@ -14,6 +14,8 @@
 - GitHub release notes 现在像 DeepSeek Harness 一样支持中英文：顶部的语言跳转
   链接与 `cn-v...` / `en-v...` 锚点、安装说明、已测试平台矩阵、变更日志和已知
   限制都提供中英双语，并从两份 changelog 与两份 release 清单生成。
+- 已使用每个 tag 当时的 changelog、release 清单、平台状态与原始 tarball 校验和，
+  回填 v0.1.0 到 v0.1.18 的全部旧 release；tag 与 release 资产均未修改。
 
 ## 0.1.19 - 2026-12-24
 
